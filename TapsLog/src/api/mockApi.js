@@ -9,7 +9,7 @@ let _mockActive = false;
 /** Check if the backend is reachable */
 export async function probeBackend() {
   try {
-    const res = await api.get('/health', { timeout: 2500 });
+    const res = await api.get('/health', { timeout: 3500 });
     if (res.data?.status === 'online') {
       _mockActive = false;
       return true;
@@ -18,10 +18,13 @@ export async function probeBackend() {
   } catch {
     try {
       const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
-      const fallback = await fetch(`http://${host}:5000/api/health`, { method: 'GET' });
-      if (fallback.ok) {
-        _mockActive = false;
-        return true;
+      const isLocal = host === 'localhost' || host === '127.0.0.1' || host.startsWith('192.168.') || host.startsWith('10.');
+      if (isLocal) {
+        const fallback = await fetch(`http://${host}:5000/api/health`, { method: 'GET' });
+        if (fallback.ok) {
+          _mockActive = false;
+          return true;
+        }
       }
     } catch {
       // Backend is truly down

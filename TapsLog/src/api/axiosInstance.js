@@ -6,10 +6,13 @@ import axios from 'axios';
 
 // Dynamically match host IP (works on both PC 'localhost' and Mobile Wi-Fi '192.168.x.x')
 const getBaseURL = () => {
-  if (typeof window !== 'undefined' && window.location.hostname) {
+  if (import.meta.env.VITE_API_URL) {
+    return import.meta.env.VITE_API_URL;
+  }
+  if (typeof window !== 'undefined' && window.location.hostname && window.location.hostname !== 'localhost') {
     return `http://${window.location.hostname}:5000/api`;
   }
-  return import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+  return 'http://localhost:5000/api';
 };
 
 const axiosInstance = axios.create({
