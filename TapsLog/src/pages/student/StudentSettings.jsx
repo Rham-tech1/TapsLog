@@ -1,9 +1,10 @@
 /**
  * StudentSettings.jsx — Preferences & RSO Public Badge Visibility Toggle
  */
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useAppStore } from '../../store/useAppStore';
 import { updateRsoBadgePreference } from '../../api/authService';
+import rsoService from '../../api/rsoService';
 import { Settings, LogOut, Award, Bell } from 'lucide-react';
 
 export function StudentSettings() {
@@ -12,8 +13,22 @@ export function StudentSettings() {
   const clearUser = useAppStore((s) => s.clearUser);
   const addToast = useAppStore((s) => s.addToast);
 
+  const [hasRsoMembership, setHasRsoMembership] = useState(false);
+
+  useEffect(() => {
+    const userId = user?.id || user?.user_id;
+    if (userId) {
+      rsoService.getMyMembership(userId)
+        .then((res) => {
+          if (res.success) setHasRsoMembership(res.hasMembership);
+        })
+        .catch(() => setHasRsoMembership(false));
+    }
+  }, [user]);
+
+  // Backend stores it as `show_rso_badge` — read either key for compatibility
   const [showRsoBadge, setShowRsoBadge] = useState(
-    user?.show_rso_badge_publicly !== false
+    user?.show_rso_badge !== false && user?.show_rso_badge_publicly !== false
   );
   const [classAlerts, setClassAlerts] = useState(true);
   const [soundAlerts, setSoundAlerts] = useState(true);
@@ -23,7 +38,8 @@ export function StudentSettings() {
     try {
       await updateRsoBadgePreference(checked);
       if (user) {
-        setUser({ ...user, show_rso_badge_publicly: checked });
+        // Sync both keys so all components see the update correctly
+        setUser({ ...user, show_rso_badge: checked, show_rso_badge_publicly: checked });
       }
       addToast({
         message: `RSO Badge is now ${checked ? 'Visible' : 'Hidden'} on your profile`,
@@ -47,26 +63,28 @@ export function StudentSettings() {
       </div>
 
       <div className="space-y-3">
-        {/* RSO Visibility Preference Card */}
-        <div className="card p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                <Award className="w-4 h-4" />
+        {/* RSO Visibility Preference Card (only displayed if student belongs to an RSO) */}
+        {hasRsoMembership && (
+          <div className="card p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                  <Award className="w-4 h-4" />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-slate-800">Show RSO Badge Publicly</p>
+                  <p className="text-[11px] text-slate-400">Display your student organization affiliation on ID</p>
+                </div>
               </div>
-              <div>
-                <p className="text-xs font-semibold text-slate-800">Show RSO Badge Publicly</p>
-                <p className="text-[11px] text-slate-400">Display your student organization affiliation on ID</p>
-              </div>
+              <input
+                type="checkbox"
+                checked={showRsoBadge}
+                onChange={(e) => handleToggleRso(e.target.checked)}
+                className="w-4 h-4 text-brand-600 rounded cursor-pointer"
+              />
             </div>
-            <input
-              type="checkbox"
-              checked={showRsoBadge}
-              onChange={(e) => handleToggleRso(e.target.checked)}
-              className="w-4 h-4 text-brand-600 rounded cursor-pointer"
-            />
           </div>
-        </div>
+        )}
 
         {/* Notifications & Audio Card */}
         <div className="card p-4 space-y-3">

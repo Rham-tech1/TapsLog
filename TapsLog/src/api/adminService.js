@@ -14,13 +14,19 @@ const adminService = {
 
   /**
    * Fetch users list with optional search query and role filter
-   * @param {string} query - Optional search string (email, name, student number)
-   * @param {string} role - Optional role filter ('STUDENT', 'TEACHER', 'ADMIN')
+   * Supports both object ({ search, role }) or positional params (query, role)
    */
-  getUsers: async (query = '', role = '') => {
+  getUsers: async (queryOrObj = '', roleArg = '') => {
     const params = {};
-    if (query) params.query = query;
-    if (role) params.role = role;
+    if (typeof queryOrObj === 'object' && queryOrObj !== null) {
+      const q = queryOrObj.search || queryOrObj.query || queryOrObj.q;
+      if (q) params.query = q;
+      const r = queryOrObj.role;
+      if (r && r !== 'ALL') params.role = r;
+    } else {
+      if (queryOrObj) params.query = queryOrObj;
+      if (roleArg && roleArg !== 'ALL') params.role = roleArg;
+    }
 
     const response = await api.get('/admin/users', { params });
     return response.data;

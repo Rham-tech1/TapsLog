@@ -5,7 +5,7 @@ import api from './axiosInstance';
 
 /**
  * Fetch full schedule info for a teacher.
- * GET /api/teacher/schedule/:teacher_id
+ * GET /teacher/schedule/:teacher_id
  *
  * @param {string|number} teacherId
  * @returns {Promise<ScheduleResponse>}
@@ -26,7 +26,7 @@ import api from './axiosInstance';
  * @property {string} status  - "ACTIVE" | "PENDING" | "CLOSED"
  */
 export async function getTeacherSchedule(teacherId) {
-  const response = await api.get(`/api/teacher/schedule/${teacherId}`);
+  const response = await api.get(`/teacher/schedule/${teacherId}`);
   return response.data;
 }
 

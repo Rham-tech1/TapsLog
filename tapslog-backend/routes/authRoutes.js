@@ -4,7 +4,82 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const db = require('../config/db');
-const { encryptCardUid } = require('../utils/security');
+const { encryptCardUid, decryptCardUid } = require('../utils/security');
+
+// In-memory brute-force rate limiter (60 attempts per 15 min window)
+const loginAttempts = new Map();
+function authRateLimiter(req, res, next) {
+  const ip = req.ip || req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const maxAttempts = 60;
+  const record = loginAttempts.get(ip) || { count: 0, resetAt: now + windowMs };
+  if (now > record.resetAt) {
+    record.count = 0;
+    record.resetAt = now + windowMs;
+  }
+  record.count++;
+  loginAttempts.set(ip, record);
+  if (record.count > maxAttempts) {
+    return res.status(429).json({ success: false, error: 'Too many authentication attempts. Please try again later.' });
+  }
+  next();
+}
+
+/**
+ * Resolves user from raw NFC Card UID (clean hex, candidate hashes, and AES decrypt)
+ */
+async function resolveCardUserAuth(rawCardInput) {
+  if (!rawCardInput) return null;
+  const rawStr = String(rawCardInput).trim();
+  const cleanHex = rawStr.replace(/[^a-fA-F0-9]/g, '');
+
+  const candidates = new Set();
+  if (cleanHex) {
+    candidates.add(crypto.createHash('sha256').update(cleanHex.toLowerCase()).digest('hex'));
+    candidates.add(crypto.createHash('sha256').update(cleanHex.toUpperCase()).digest('hex'));
+  }
+  candidates.add(crypto.createHash('sha256').update(rawStr.toLowerCase()).digest('hex'));
+  candidates.add(crypto.createHash('sha256').update(rawStr.toUpperCase()).digest('hex'));
+
+  const candidateArray = Array.from(candidates);
+
+  const cardRes = await db.query(
+    `SELECT user_id, is_active, card_uid_hash, card_uid_encrypted 
+     FROM nfc_cards 
+     WHERE card_uid_hash = ANY($1::text[]) AND is_active = TRUE 
+     LIMIT 1`,
+    [candidateArray]
+  );
+
+  if (cardRes.rowCount > 0) return cardRes.rows[0].user_id;
+
+  const allCards = await db.query(
+    `SELECT user_id, is_active, card_uid_hash, card_uid_encrypted 
+     FROM nfc_cards 
+     WHERE is_active = TRUE AND card_uid_encrypted IS NOT NULL`
+  );
+
+  for (const row of allCards.rows) {
+    try {
+      const enc = typeof row.card_uid_encrypted === 'string'
+        ? JSON.parse(row.card_uid_encrypted)
+        : row.card_uid_encrypted;
+      if (enc && enc.encryptedData && enc.iv && enc.authTag) {
+        const decrypted = decryptCardUid(enc.encryptedData, enc.iv, enc.authTag);
+        const cleanDec = decrypted.replace(/[^a-fA-F0-9]/g, '');
+        if (
+          (cleanHex && cleanDec.toLowerCase() === cleanHex.toLowerCase()) ||
+          decrypted.trim().toLowerCase() === rawStr.toLowerCase()
+        ) {
+          return row.user_id;
+        }
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
 
 const ALLOWED_EMAIL_DOMAIN = (process.env.ALLOWED_EMAIL_DOMAIN || '@ua.edu.ph').toLowerCase();
 const JWT_SECRET = process.env.JWT_SECRET || 'tapslog_super_secret_jwt_key_2026';
@@ -42,7 +117,7 @@ async function handleLogin(req, res) {
        LEFT JOIN teachers t ON t.user_id = u.id
        LEFT JOIN rso_memberships rm ON rm.user_id = u.id
        LEFT JOIN rso_entities r ON r.id = rm.rso_id
-       WHERE LOWER(u.email) = $1`,
+       WHERE (LOWER(u.email) = $1 OR LOWER(COALESCE(s.student_id, '')) = $1 OR LOWER(COALESCE(t.employee_id, '')) = $1)`,
       [cleanEmail]
     );
 
@@ -184,10 +259,10 @@ async function handleRegister(req, res) {
     if (targetRole === 'STUDENT') {
       const cleanStudentNum = (student_number || `STU-${Date.now().toString().slice(-6)}`).trim();
       const sRes = await client.query(
-        `INSERT INTO students (user_id, full_name, student_id, program, year_level)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, student_id, full_name, program, year_level`,
-        [newUser.id, fullName, cleanStudentNum, program || 'BS Information Technology', parseInt(year_level, 10) || 3]
+        `INSERT INTO students (user_id, full_name, student_id, program, year_level, department)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, student_id, full_name, program, year_level, department`,
+        [newUser.id, fullName, cleanStudentNum, program || 'BS Information Technology', parseInt(year_level, 10) || 3, department || 'College of Information Technology']
       );
       studentProfile = sRes.rows[0];
     } else if (targetRole === 'TEACHER') {
@@ -258,8 +333,89 @@ async function handleRegister(req, res) {
 }
 
 // Route Mappings (dual path for zero 404s)
-router.post('/auth/login', handleLogin);
-router.post('/login', handleLogin);
+
+/**
+ * Handle 1-Tap Physical NFC Login (POST /api/auth/nfc-login)
+ */
+async function handleNfcLogin(req, res) {
+  const card_uid = req.body.card_uid || req.body.cardUid || req.body.uid;
+  if (!card_uid) {
+    return res.status(400).json({ success: false, error: 'card_uid is required for NFC login.' });
+  }
+
+  try {
+    const userId = await resolveCardUserAuth(card_uid);
+    if (!userId) {
+      return res.status(404).json({ success: false, error: 'Unrecognized or inactive NFC card.' });
+    }
+
+    const userRes = await db.query(
+      `SELECT u.id, u.email, u.role, u.show_rso_badge,
+              s.id AS student_uuid, s.student_id AS student_number, s.full_name AS student_name, s.program, s.year_level,
+              t.id AS teacher_uuid, t.employee_id, t.full_name AS teacher_name, t.department,
+              r.abbreviation AS rso_badge, r.name AS rso_name, rm.position AS rso_position
+       FROM users u
+       LEFT JOIN students s ON s.user_id = u.id
+       LEFT JOIN teachers t ON t.user_id = u.id
+       LEFT JOIN rso_memberships rm ON rm.user_id = u.id
+       LEFT JOIN rso_entities r ON r.id = rm.rso_id
+       WHERE u.id = $1`,
+      [userId]
+    );
+
+    if (userRes.rowCount === 0) {
+      return res.status(404).json({ success: false, error: 'User account not found.' });
+    }
+
+    const userData = userRes.rows[0];
+    const roleUpper = (userData.role || 'STUDENT').toUpperCase();
+    const fullName = userData.student_name || userData.teacher_name || (roleUpper === 'ADMIN' ? 'System Administrator' : userData.email.split('@')[0]);
+
+    const tokenPayload = {
+      id: userData.id,
+      user_id: userData.id,
+      role: roleUpper,
+      email: userData.email,
+      student_id: userData.student_uuid,
+      teacher_id: userData.teacher_uuid,
+      name: fullName
+    };
+
+    const token = jwt.sign(tokenPayload, JWT_SECRET, { expiresIn: '7d' });
+
+    return res.json({
+      success: true,
+      message: `Welcome, ${fullName}! Logged in via NFC Card.`,
+      token,
+      user: {
+        id: userData.id,
+        user_id: userData.id,
+        email: userData.email,
+        role: roleUpper,
+        name: fullName,
+        student_id: userData.student_uuid,
+        student_number: userData.student_number,
+        teacher_id: userData.teacher_uuid,
+        employee_id: userData.employee_id,
+        program: userData.program,
+        year_level: userData.year_level,
+        department: userData.department,
+        show_rso_badge: userData.show_rso_badge,
+        rso_badge: userData.rso_badge || 'UA-ACM',
+        rso_name: userData.rso_name || 'Association for Computing Machinery',
+        rso_position: userData.rso_position || 'Member'
+      }
+    });
+  } catch (error) {
+    console.error('[NFC Login Error]:', error);
+    return res.status(500).json({ success: false, error: 'NFC login encountered an error.' });
+  }
+}
+
+router.post('/auth/login', authRateLimiter, handleLogin);
+router.post('/login', authRateLimiter, handleLogin);
+router.post('/auth/nfc-login', authRateLimiter, handleNfcLogin);
+router.post('/nfc-login', authRateLimiter, handleNfcLogin);
 router.post('/auth/register', handleRegister);
 router.post('/register', handleRegister);
 

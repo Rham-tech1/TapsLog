@@ -12,6 +12,91 @@ const hashUid = (rawUid) => {
 };
 
 /**
+ * Dual-method NFC Card Resolver:
+ * Normalizes hex UID, checks candidate SHA-256 hashes, decrypts stored AES-256-GCM payloads,
+ * and falls back to student school ID lookup if manually entered.
+ */
+async function resolveCardUser(rawCardInput) {
+  if (!rawCardInput) return null;
+  const rawStr = String(rawCardInput).trim();
+  const cleanHex = rawStr.replace(/[^a-fA-F0-9]/g, '');
+
+  const candidates = new Set();
+  if (cleanHex) {
+    candidates.add(crypto.createHash('sha256').update(cleanHex.toLowerCase()).digest('hex'));
+    candidates.add(crypto.createHash('sha256').update(cleanHex.toUpperCase()).digest('hex'));
+  }
+  candidates.add(crypto.createHash('sha256').update(rawStr.toLowerCase()).digest('hex'));
+  candidates.add(crypto.createHash('sha256').update(rawStr.toUpperCase()).digest('hex'));
+
+  const candidateArray = Array.from(candidates);
+
+  // 1. Direct query across all candidate hashes
+  const cardRes = await db.query(
+    `SELECT user_id, is_active, card_uid_hash, card_uid_encrypted 
+     FROM nfc_cards 
+     WHERE card_uid_hash = ANY($1::text[]) AND is_active = TRUE 
+     LIMIT 1`,
+    [candidateArray]
+  );
+
+  if (cardRes.rowCount > 0) {
+    return {
+      userId: cardRes.rows[0].user_id,
+      cardHash: cardRes.rows[0].card_uid_hash,
+      matchedBy: 'hash'
+    };
+  }
+
+  // 2. AES-256-GCM decrypt fallback
+  const allCards = await db.query(
+    `SELECT user_id, is_active, card_uid_hash, card_uid_encrypted 
+     FROM nfc_cards 
+     WHERE is_active = TRUE AND card_uid_encrypted IS NOT NULL`
+  );
+
+  for (const row of allCards.rows) {
+    try {
+      const enc = typeof row.card_uid_encrypted === 'string'
+        ? JSON.parse(row.card_uid_encrypted)
+        : row.card_uid_encrypted;
+
+      if (enc && enc.encryptedData && enc.iv && enc.authTag) {
+        const decrypted = decryptCardUid(enc.encryptedData, enc.iv, enc.authTag);
+        const cleanDec = decrypted.replace(/[^a-fA-F0-9]/g, '');
+
+        if (
+          (cleanHex && cleanDec.toLowerCase() === cleanHex.toLowerCase()) ||
+          decrypted.trim().toLowerCase() === rawStr.toLowerCase()
+        ) {
+          return {
+            userId: row.user_id,
+            cardHash: row.card_uid_hash,
+            matchedBy: 'decrypt'
+          };
+        }
+      }
+    } catch (e) {}
+  }
+
+  // 3. Fallback: match by student school ID number
+  const studentCheck = await db.query(
+    `SELECT user_id FROM students WHERE LOWER(student_id) = $1 LIMIT 1`,
+    [rawStr.toLowerCase()]
+  );
+  if (studentCheck.rowCount > 0) {
+    return {
+      userId: studentCheck.rows[0].user_id,
+      cardHash: candidateArray[0],
+      matchedBy: 'student_id'
+    };
+  }
+
+  return null;
+}
+
+
+/**
  * POST /api/attendance/session/start
  * Teacher initiates an active scanning session for a course.
  * Enforces Option A1 (Primary teacher check).
@@ -19,6 +104,7 @@ const hashUid = (rawUid) => {
 router.post('/session/start', async (req, res) => {
   const course_id = req.body.course_id || req.body.courseId;
   const rawTeacherId = req.body.teacher_id || req.body.teacherId;
+  const gracePeriodMins = parseInt(req.body.grace_period_mins || req.body.gracePeriodMins || 15, 10);
 
   if (!course_id || !rawTeacherId) {
     return res.status(400).json({
@@ -40,7 +126,10 @@ router.post('/session/start', async (req, res) => {
 
     // 1. Option A1 Observer Verification: Confirm teacher is assigned and is PRIMARY
     const teacherCheck = await db.query(
-      `SELECT role FROM course_teachers WHERE course_id = $1 AND teacher_id = $2`,
+      `SELECT ct.role, c.day_of_week
+       FROM course_teachers ct
+       JOIN courses c ON ct.course_id = c.id
+       WHERE ct.course_id = $1 AND ct.teacher_id = $2`,
       [course_id, teacher_id]
     );
 
@@ -57,6 +146,29 @@ router.post('/session/start', async (req, res) => {
         success: false,
         message: `Action denied. You are assigned as ${teacherRole}. Only PRIMARY teachers can operate scanning sessions.`
       });
+    }
+
+    // 2. Day-of-week guard: prevent starting session on wrong day (bypassed for makeup/test sessions)
+    const scheduledDay = (teacherCheck.rows[0].day_of_week || '').trim();
+    const force_override = req.body.force_override === true;
+    if (scheduledDay && !force_override) {
+      // Determine today's day of week in Asia/Manila timezone
+      const manilaDayName = new Date().toLocaleDateString('en-US', { weekday: 'long', timeZone: 'Asia/Manila' });
+      // Support comma/slash/space separated multiple days: e.g. "Monday, Tuesday" or "Monday, Wednesday, Friday"
+      const parsedDays = scheduledDay.split(/[,/ ]+/).map(d => d.trim().toLowerCase()).filter(Boolean);
+      
+      const dayMatches = parsedDays.some(d => 
+        d === manilaDayName.toLowerCase() || 
+        manilaDayName.toLowerCase().startsWith(d) || 
+        d.startsWith(manilaDayName.toLowerCase().slice(0, 3))
+      );
+
+      if (!dayMatches) {
+        return res.status(400).json({
+          success: false,
+          message: `Schedule mismatch: This class is scheduled for ${scheduledDay}, not today (${manilaDayName}).`
+        });
+      }
     }
 
     // 2. Close any prior unresolved active session for this course
@@ -91,29 +203,40 @@ router.post('/session/start', async (req, res) => {
  * Concludes an active session.
  */
 router.post('/session/stop', async (req, res) => {
-  const { session_id } = req.body;
+  const session_id = req.body.session_id || req.body.session_db_id;
+  const course_id = req.body.course_id;
 
-  if (!session_id) {
-    return res.status(400).json({ success: false, message: 'session_id is required.' });
+  if (!session_id && !course_id) {
+    return res.status(400).json({ success: false, message: 'session_id or course_id is required.' });
   }
 
   try {
-    const updateRes = await db.query(
-      `UPDATE attendance_sessions 
-       SET is_active = FALSE, ended_at = NOW() 
-       WHERE id = $1 AND is_active = TRUE 
-       RETURNING id, course_id, ended_at`,
-      [session_id]
-    );
+    let updateRes = null;
+    if (session_id) {
+      updateRes = await db.query(
+        `UPDATE attendance_sessions 
+         SET is_active = FALSE, ended_at = NOW() 
+         WHERE id = $1 AND is_active = TRUE 
+         RETURNING id, course_id, ended_at`,
+        [session_id]
+      );
+    }
 
-    if (updateRes.rowCount === 0) {
-      return res.status(404).json({ success: false, message: 'Active session not found or already closed.' });
+    if ((!updateRes || updateRes.rowCount === 0) && (course_id || session_id)) {
+      const fallbackCourseId = course_id || session_id;
+      updateRes = await db.query(
+        `UPDATE attendance_sessions 
+         SET is_active = FALSE, ended_at = NOW() 
+         WHERE course_id = $1 AND is_active = TRUE 
+         RETURNING id, course_id, ended_at`,
+        [fallbackCourseId]
+      );
     }
 
     return res.json({
       success: true,
       message: 'Attendance session successfully concluded.',
-      session: updateRes.rows[0]
+      session: (updateRes && updateRes.rows[0]) || null
     });
   } catch (error) {
     console.error('[Session Stop Error]:', error);
@@ -152,6 +275,54 @@ router.get('/session/active/:course_id', async (req, res) => {
 });
 
 /**
+ * GET /api/attendance/active-for-teacher/:teacher_id
+ * Returns any currently active session for a teacher across all their courses.
+ */
+router.get('/active-for-teacher/:teacher_id', async (req, res) => {
+  const { teacher_id } = req.params;
+
+  try {
+    const sessionRes = await db.query(
+      `SELECT s.id, s.course_id, s.teacher_id, s.started_at, s.is_active, s.grace_period_mins,
+              c.course_name, c.course_code, c.section, c.time_in, c.time_out
+       FROM attendance_sessions s
+       JOIN courses c ON s.course_id = c.id
+       WHERE (s.teacher_id = $1 OR s.teacher_id IN (SELECT id FROM teachers WHERE user_id = $1))
+         AND s.is_active = TRUE
+       ORDER BY s.started_at DESC
+       LIMIT 1`,
+      [teacher_id]
+    );
+
+    if (sessionRes.rowCount === 0) {
+      return res.json({ success: true, active: false, session: null });
+    }
+
+    const row = sessionRes.rows[0];
+    return res.json({
+      success: true,
+      active: true,
+      session: {
+        id: row.course_id,
+        course_id: row.course_id,
+        session_id: row.id,
+        session_db_id: row.id,
+        subject: row.course_name,
+        course_code: row.course_code,
+        section: row.section || 'Default Section',
+        room: row.room || 'Room TBA',
+        grace_period_mins: row.grace_period_mins || 15,
+        started_at: row.started_at,
+        status: 'ACTIVE'
+      }
+    });
+  } catch (error) {
+    console.error('[Get Teacher Active Session Error]:', error);
+    return res.status(500).json({ success: false, message: 'Error retrieving active session.' });
+  }
+});
+
+/**
  * POST /api/attendance/scan
  * Core NFC tap ingestion endpoint.
  * Validates card UID hash, verifies student enrollment, and logs presence.
@@ -170,7 +341,7 @@ router.post('/scan', async (req, res) => {
   try {
     // 1. Verify session exists and is currently active
     const sessionRes = await db.query(
-      `SELECT id, course_id, is_active FROM attendance_sessions WHERE id = $1`,
+      `SELECT id, course_id, is_active, started_at, COALESCE(grace_period_mins, 15) AS grace_period_mins FROM attendance_sessions WHERE id = $1`,
       [session_id]
     );
 
@@ -183,23 +354,18 @@ router.post('/scan', async (req, res) => {
 
     const courseId = sessionRes.rows[0].course_id;
 
-    // 2. Compute SHA-256 hash of incoming card UID
-    const cardHash = hashUid(card_uid);
+    // 2 & 3. Multi-format card UID resolution (clean hex, candidate hashes, AES decrypt, student_id fallback)
+    const cardResolved = await resolveCardUser(card_uid);
 
-    // 3. Resolve user through active NFC card record
-    const cardRes = await db.query(
-      `SELECT user_id, is_active FROM nfc_cards WHERE card_uid_hash = $1`,
-      [cardHash]
-    );
-
-    if (cardRes.rowCount === 0 || !cardRes.rows[0].is_active) {
+    if (!cardResolved) {
       return res.status(404).json({
         success: false,
         message: 'Unrecognized or inactive NFC card.'
       });
     }
 
-    const userId = cardRes.rows[0].user_id;
+    const userId = cardResolved.userId;
+    const cardHash = cardResolved.cardHash;
 
     // 4. Resolve student profile
     const studentRes = await db.query(
@@ -232,32 +398,111 @@ router.post('/scan', async (req, res) => {
       });
     }
 
-    // 6. Check for duplicate scan within this session
+    // 6. Check for prior attendance log in this session (Time In / Time Out logic)
     const duplicateCheck = await db.query(
-      `SELECT id, scanned_at FROM attendance_logs 
-       WHERE session_id = $1 AND student_id = $2`,
+      `SELECT id, status, scanned_at, tapped_in, tapped_out
+       FROM attendance_logs
+       WHERE session_id = $1 AND student_id = $2
+       ORDER BY scanned_at DESC LIMIT 1`,
       [session_id, student.id]
     );
 
+    // 7. Scenario-Based Ingestion Controller (Time In vs Anti-Spam Cooldown vs Time Out)
     if (duplicateCheck.rowCount > 0) {
-      return res.status(409).json({
-        success: false,
-        message: `Student ${student.full_name} has already checked into this session.`,
-        scanned_at: duplicateCheck.rows[0].scanned_at
+      const priorLog = duplicateCheck.rows[0];
+      const timeInDate = new Date(priorLog.tapped_in || priorLog.scanned_at);
+      const now = new Date();
+      const elapsedSinceInMins = Math.floor((now - timeInDate) / (1000 * 60));
+
+      // Scenario 3: Accidental Double-Tap Anti-Spam Cooldown (< 30 mins)
+      if (elapsedSinceInMins < 30) {
+        const elapsedSecs = Math.floor((now - timeInDate) / 1000);
+        const remainingSecs = Math.max(1, 1800 - elapsedSecs);
+        const remainingMins = Math.ceil(remainingSecs / 60);
+        return res.status(409).json({
+          success: false,
+          action: 'COOLDOWN_ACTIVE',
+          mode: 'COOLDOWN_ACTIVE',
+          status: 'COOLDOWN',
+          remainingSecs,
+          message: `Card already checked in at ${timeInDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. Double-tap cooldown active: please wait ${remainingMins} min(s) to tap out.`,
+          tapped_in: priorLog.tapped_in || priorLog.scanned_at,
+          student: {
+            id: student.id,
+            full_name: student.full_name,
+            student_id: student.student_id,
+            program: student.program,
+            year_level: student.year_level
+          }
+        });
+      }
+
+      // Scenario: Already completed Time Out
+      if (priorLog.tapped_out || priorLog.status === 'COMPLETED') {
+        return res.status(409).json({
+          success: false,
+          action: 'ALREADY_COMPLETED',
+          mode: 'ALREADY_COMPLETED',
+          message: `Student ${student.full_name} has already recorded Time Out for this session.`,
+          tapped_in: priorLog.tapped_in,
+          tapped_out: priorLog.tapped_out,
+          student: {
+            id: student.id,
+            full_name: student.full_name,
+            student_id: student.student_id,
+            program: student.program,
+            year_level: student.year_level
+          }
+        });
+      }
+
+      // Scenario 4 & 5: Valid Tap Out (elapsed >= 30 mins)
+      const updateRes = await db.query(
+        `UPDATE attendance_logs 
+         SET tapped_out = NOW(), status = 'COMPLETED'
+         WHERE id = $1
+         RETURNING id, session_id, student_id, status, scanned_at, tapped_in, tapped_out`,
+        [priorLog.id]
+      );
+
+      return res.status(200).json({
+        success: true,
+        action: 'TIME_OUT',
+        status: 'COMPLETED',
+        message: `Verified: ${student.full_name} — Time Out recorded.`,
+        student: {
+          id: student.id,
+          full_name: student.full_name,
+          student_id: student.student_id,
+          program: student.program,
+          year_level: student.year_level
+        },
+        log: updateRes.rows[0]
       });
     }
 
-    // 7. Insert attendance log
+    // Scenario 1 & 2: First Tap (Time In)
+    const startedAt = sessionRes.rows[0].started_at ? new Date(sessionRes.rows[0].started_at) : new Date();
+    const now = new Date();
+    const elapsedFromStartMins = Math.floor((now - startedAt) / (1000 * 60));
+    const graceMins = sessionRes.rows[0].grace_period_mins || 15;
+    const isLate = elapsedFromStartMins > graceMins;
+    const finalStatus = isLate ? 'LATE' : 'PRESENT';
+    const lateMinutes = isLate ? elapsedFromStartMins - graceMins : 0;
+
     const logRes = await db.query(
-      `INSERT INTO attendance_logs (session_id, student_id, card_uid_hash, status, scanned_at)
-       VALUES ($1, $2, $3, 'PRESENT', NOW())
-       RETURNING id, session_id, student_id, status, scanned_at`,
-      [session_id, student.id, cardHash]
+      `INSERT INTO attendance_logs (session_id, student_id, card_uid_hash, status, scanned_at, tapped_in)
+       VALUES ($1, $2, $3, $4, NOW(), NOW())
+       RETURNING id, session_id, student_id, status, scanned_at, tapped_in, tapped_out`,
+      [session_id, student.id, cardHash, finalStatus]
     );
 
     return res.status(201).json({
       success: true,
-      message: `Verified: ${student.full_name}`,
+      action: 'TIME_IN',
+      status: finalStatus,
+      late_minutes: lateMinutes,
+      message: isLate ? `Verified: ${student.full_name} — Late Tap In (${lateMinutes}m past grace)` : `Verified: ${student.full_name} — Time In (PRESENT)`,
       student: {
         id: student.id,
         full_name: student.full_name,

@@ -1,13 +1,11 @@
 import api from './axiosInstance';
 
 /**
- * Course Service: Google Classroom style course management, schedules, and GSuite invitations.
+ * Course Service: Google Classroom style course management, schedules, join codes, and rosters.
  */
 const courseService = {
   /**
    * Create a new course with optional timetable schedules
-   * @param {Object} courseData
-   * { course_code, course_name, section, semester, academic_year, teacher_id, time_in, time_out, day_of_week }
    */
   createCourse: async (courseData) => {
     const response = await api.post('/courses/create', courseData);
@@ -16,9 +14,6 @@ const courseService = {
 
   /**
    * Dispatch a GSuite invitation to a student via their @ua.edu.ph email
-   * @param {string} courseId - UUID of the course
-   * @param {string} studentEmail - @ua.edu.ph institutional email
-   * @param {string} teacherId - UUID of the inviting teacher
    */
   inviteStudent: async (courseId, studentEmail, teacherId) => {
     const response = await api.post('/courses/invite', {
@@ -31,7 +26,6 @@ const courseService = {
 
   /**
    * Retrieve all pending course invitations for a student
-   * @param {string} studentId - UUID of the student
    */
   getStudentInvitations: async (studentId) => {
     const response = await api.get(`/courses/invitations/student/${studentId}`);
@@ -40,8 +34,6 @@ const courseService = {
 
   /**
    * Respond to a course invitation (ACCEPT or DECLINE)
-   * @param {string} invitationId - UUID of the invitation
-   * @param {string} action - 'ACCEPT' | 'DECLINE'
    */
   respondToInvitation: async (invitationId, action) => {
     const response = await api.post('/courses/invitations/respond', {
@@ -53,8 +45,6 @@ const courseService = {
 
   /**
    * Enroll a student into a course using a Join Code (e.g., TAPS-AB3X9K)
-   * @param {string} joinCode - 6-character alphanumeric code
-   * @param {string} studentId - UUID of the student
    */
   joinCourse: async (joinCode, studentId) => {
     const response = await api.post('/courses/join', {
@@ -66,7 +56,6 @@ const courseService = {
 
   /**
    * Retrieve all courses taught by a teacher
-   * @param {string} teacherId - UUID of the teacher
    */
   getTeacherCourses: async (teacherId) => {
     const response = await api.get(`/courses/teacher/${teacherId}`);
@@ -75,7 +64,6 @@ const courseService = {
 
   /**
    * Retrieve all courses a student is actively enrolled in
-   * @param {string} studentId - UUID of the student
    */
   getStudentCourses: async (studentId) => {
     const response = await api.get(`/courses/student/${studentId}`);
@@ -84,10 +72,41 @@ const courseService = {
 
   /**
    * Fetch complete enrolled student roster for a course
-   * @param {string} courseId - UUID of the course
    */
   getCourseRoster: async (courseId) => {
     const response = await api.get(`/courses/${courseId}/roster`);
+    return response.data;
+  },
+
+  /**
+   * Regenerate unique 6-character Join Code
+   */
+  regenerateJoinCode: async (courseId) => {
+    const response = await api.patch(`/courses/${courseId}/regenerate-code`);
+    return response.data;
+  },
+
+  /**
+   * Toggle join locking for course
+   */
+  toggleJoinLock: async (courseId) => {
+    const response = await api.patch(`/courses/${courseId}/toggle-lock`);
+    return response.data;
+  },
+
+  /**
+   * Archive / Unarchive course
+   */
+  toggleArchiveCourse: async (courseId) => {
+    const response = await api.patch(`/courses/${courseId}/archive`);
+    return response.data;
+  },
+
+  /**
+   * Remove / Unenroll student from course roster
+   */
+  deleteRosterStudent: async (courseId, studentId) => {
+    const response = await api.delete(`/courses/${courseId}/roster/${studentId}`);
     return response.data;
   }
 };

@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { IdCard, ShieldCheck, Wifi, Award, BookOpen } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import courseService from '../../api/courseService';
@@ -27,7 +27,7 @@ export function StudentAccount() {
       .catch(() => {});
   }, [user?.id]);
 
-  const showRsoBadge = user?.show_rso_badge !== false && hasRsoMembership;
+  const showRsoBadge = user?.show_rso_badge !== false && user?.show_rso_badge_publicly !== false && hasRsoMembership;
   const rsoBadge = user?.rso_badge || 'UA-ACM';
 
   return (

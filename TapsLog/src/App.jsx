@@ -12,7 +12,7 @@ import { StudentClassReminder } from './components/shared/StudentClassReminder';
 import { AuthModal } from './components/auth/AuthModal';
 import { useSocket } from './hooks/useSocket';
 import { useAppStore } from './store/useAppStore';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, Component } from 'react';
 import { probeBackend, installMockInterceptors, isMockActive } from './api/mockApi';
 import {
   MOCK_SCHEDULE_RESPONSE,
@@ -22,6 +22,40 @@ import {
 } from './lib/mockData';
 import { playBeep } from './lib/utils';
 import { ScanLine } from 'lucide-react';
+
+// ─── Error Boundary — prevents white screen on render errors ────────────────
+class AppErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, error };
+  }
+  componentDidCatch(error, info) {
+    console.error('[TapsLog ErrorBoundary]:', error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex items-center justify-center h-dvh bg-slate-50 text-slate-900 p-6">
+          <div className="text-center space-y-3 max-w-sm">
+            <div className="text-4xl">⚠️</div>
+            <h2 className="text-base font-bold text-slate-800">Something went wrong</h2>
+            <p className="text-xs text-slate-500">{this.state.error?.message || 'Unexpected error'}</p>
+            <button
+              onClick={() => { this.setState({ hasError: false, error: null }); window.location.reload(); }}
+              className="mt-2 px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold"
+            >
+              Reload App
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 // ─── Mock live-scan ticker (for active class sessions) ──────────────────────
 let _mockTickerRef = null;
@@ -93,7 +127,7 @@ function App() {
           const parsed = JSON.parse(stored);
           if (parsed && parsed.role) {
             setUser(parsed);
-            if (parsed.role === 'teacher') {
+            if (!backendUp && parsed.role === 'teacher') {
               const teacherSched = getScheduleForTeacher(parsed.faculty_id || parsed.name);
               setSchedule(teacherSched);
               setActiveSession(teacherSched.current_class);
@@ -141,4 +175,10 @@ function App() {
   return <AppInner />;
 }
 
-export default App;
+export default function AppWithBoundary() {
+  return (
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
+  );
+}

@@ -3,7 +3,7 @@
  * Manages: auth state, active session, live attendance feed, toasts, role-based navigation views
  */
 import { create } from 'zustand';
-import { ENROLLED_STUDENTS } from '../lib/mockData';
+
 
 export const useAppStore = create((set, get) => ({
   // ─── Auth / User ──────────────────────────────────────────────────────────
@@ -34,7 +34,7 @@ export const useAppStore = create((set, get) => ({
   setStudentView: (view) => set({ studentView: view }),
 
   // ─── Student Directory & Rosters ──────────────────────────────────────────
-  enrolledStudents: ENROLLED_STUDENTS,
+  enrolledStudents: [],
   addEnrolledStudent: (student) =>
     set((state) => ({ enrolledStudents: [student, ...state.enrolledStudents] })),
 
@@ -43,20 +43,59 @@ export const useAppStore = create((set, get) => ({
   setStudentAttendanceToday: (attendance) => set({ studentAttendanceToday: attendance }),
 
   // ─── Session State ────────────────────────────────────────────────────────
-  activeSession: null, // { session_id, subject, section, room, status }
-  sessionStatus: 'IDLE', // 'IDLE' | 'ACTIVE' | 'CLOSED'
+  activeSession: (() => {
+    try {
+      const saved = localStorage.getItem('tapslog_active_session');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  })(),
+  sessionStatus: (() => {
+    try {
+      const savedSession = localStorage.getItem('tapslog_active_session');
+      if (savedSession) {
+        return localStorage.getItem('tapslog_session_status') || 'ACTIVE';
+      }
+      return 'IDLE';
+    } catch {
+      return 'IDLE';
+    }
+  })(),
 
-  setActiveSession: (session) =>
-    set((state) => ({
+  setActiveSession: (session) => {
+    try {
+      if (session) {
+        localStorage.setItem('tapslog_active_session', JSON.stringify(session));
+        localStorage.setItem('tapslog_session_status', session.status || 'ACTIVE');
+      } else {
+        localStorage.removeItem('tapslog_active_session');
+        localStorage.setItem('tapslog_session_status', 'IDLE');
+      }
+    } catch (e) {
+      console.warn('[Session Storage]:', e);
+    }
+    return set((state) => ({
       activeSession: session,
       sessionStatus: session
         ? (session.status === 'ACTIVE' || session.status === 'CLOSED'
             ? session.status
             : state.sessionStatus !== 'ACTIVE' ? (session.status || 'IDLE') : state.sessionStatus)
         : 'IDLE',
-    })),
+    }));
+  },
 
-  setSessionStatus: (status) => set({ sessionStatus: status }),
+  setSessionStatus: (status) => {
+    try {
+      localStorage.setItem('tapslog_session_status', status);
+      if (status === 'CLOSED' || status === 'IDLE') {
+        localStorage.removeItem('tapslog_active_session');
+      }
+    } catch (e) {
+      console.warn('[Session Status Storage]:', e);
+    }
+    return set({ sessionStatus: status });
+  },
 
   // ─── Schedule ─────────────────────────────────────────────────────────────
   currentClass: null,
@@ -173,6 +212,6 @@ export const useAppStore = create((set, get) => ({
   tapFeedback: null, // 'success' | 'warning' | 'error' | null
   setTapFeedback: (feedback) => {
     set({ tapFeedback: feedback });
-    setTimeout(() => set({ tapFeedback: null }), 1500);
+    setTimeout(() => set({ tapFeedback: null }), 3500);
   },
 }));

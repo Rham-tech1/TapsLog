@@ -14,25 +14,24 @@ export function StudentProfileModal({ student, onClose }) {
   const [submitting, setSubmitting] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [rsoDetails, setRsoDetails] = useState(
-    student?.rso_badge ? {
-      rso_abbreviation: student.rso_badge,
-      rso_name: student.rso_name,
-      position: student.rso_position,
-      tier: student.rso_tier || 'COORDINATING'
-    } : null
-  );
+  const [rsoDetails, setRsoDetails] = useState(null);
 
   const studentUserId = student?.user_id || student?.user_uuid || student?.student_id || student?.id;
 
-  // Load student's active RSO details
+  // Load student's active RSO details directly from backend source of truth
   useEffect(() => {
     if (studentUserId) {
       rsoService.getStudentMembership(studentUserId).then((res) => {
-        if (res.success && res.membership) {
-          setRsoDetails(res.membership);
+        if (res.success) {
+          setRsoDetails(res.membership || null);
+        } else {
+          setRsoDetails(null);
         }
-      }).catch(() => {});
+      }).catch(() => {
+        setRsoDetails(null);
+      });
+    } else {
+      setRsoDetails(null);
     }
   }, [studentUserId]);
 
@@ -169,8 +168,8 @@ export function StudentProfileModal({ student, onClose }) {
               </span>
             </div>
 
-            {/* RSO Leadership & Hierarchy Badge */}
-            {rsoDetails && (
+            {/* RSO Leadership & Hierarchy Badge — only shown if student allows public display */}
+            {rsoDetails && student?.show_rso_badge_publicly !== false && (
               <div className="p-3 rounded-xl bg-gradient-to-r from-blue-950/40 to-indigo-950/40 border border-blue-800/80 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-blue-700/60 flex items-center justify-center text-blue-400 shrink-0">

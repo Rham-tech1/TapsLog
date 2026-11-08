@@ -109,21 +109,27 @@ export function DesktopLayout() {
     }
   }, [isAdmin, currentView, isTeacher, setCurrentView]);
 
-  // RSO membership check: determines whether RSO nav tab is shown
+  // RSO membership check: determines whether RSO nav tab is shown with real-time polling
   useEffect(() => {
-    if (!user?.id) return;
+    const uid = user?.id || user?.user_id;
+    if (!uid) return;
     if (isAdmin) {
       setShowRsoNav(true); // Admin always sees RSO
       return;
     }
-    rsoService.getMyMembership(user.id)
-      .then((res) => {
-        setShowRsoNav(res.hasMembership === true);
-      })
-      .catch(() => {
-        setShowRsoNav(false);
-      });
-  }, [user?.id, isAdmin]);
+    const checkMembership = () => {
+      rsoService.getMyMembership(uid)
+        .then((res) => {
+          setShowRsoNav(res.hasMembership === true);
+        })
+        .catch(() => {
+          setShowRsoNav(false);
+        });
+    };
+    checkMembership();
+    const interval = setInterval(checkMembership, 15000); // 15s real-time sync
+    return () => clearInterval(interval);
+  }, [user?.id, user?.user_id, isAdmin]);
 
   // If RSO nav was active but membership was revoked, redirect to default
   useEffect(() => {

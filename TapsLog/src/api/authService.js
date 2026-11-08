@@ -28,6 +28,18 @@ export async function loginUser({ email, password }) {
 }
 
 /**
+ * Log in an existing user with physical NFC Card tap
+ */
+export async function loginWithNfc(card_uid) {
+  const response = await api.post('/auth/nfc-login', { card_uid });
+  if (response.data?.token) {
+    localStorage.setItem('tapslog_token', response.data.token);
+    localStorage.setItem('tapslog_user', JSON.stringify(response.data.user));
+  }
+  return response.data;
+}
+
+/**
  * Toggle RSO badge visibility on user profile
  */
 export async function updateRsoBadgePreference(showPublicly) {
@@ -40,5 +52,6 @@ export async function updateRsoBadgePreference(showPublicly) {
 export default {
   registerUser,
   loginUser,
+  loginWithNfc,
   updateRsoBadgePreference
 };

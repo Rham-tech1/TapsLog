@@ -51,13 +51,15 @@ const BASE_TEACHER_NAV = [
   { id: 'livestream', label: 'Stream',   Icon: Activity        },
   { id: 'schedule',   label: 'Schedule', Icon: Calendar        },
   { id: 'students',   label: 'Courses',  Icon: BookOpen        },
+  // RSO inserted here dynamically if member
   { id: 'settings',   label: 'Settings', Icon: Settings        },
 ];
 
 const BASE_STUDENT_NAV = [
-  { id: 'livetime', label: 'Live Time', Icon: Clock    },
-  { id: 'schedule', label: 'Schedule',  Icon: Calendar },
-  { id: 'account',  label: 'Account',   Icon: IdCard   },
+  { id: 'livetime',  label: 'Live Time', Icon: Clock    },
+  { id: 'schedule',  label: 'Schedule',  Icon: Calendar },
+  { id: 'account',   label: 'Account',   Icon: IdCard   },
+  { id: 'settings',  label: 'Settings',  Icon: Settings },
 ];
 
 const ALL_COMPONENTS = {
@@ -87,17 +89,23 @@ export function MobileLayout() {
   const [showRsoNav, setShowRsoNav] = useState(false);
   const [activeTab, setActiveTab] = useState(isAdmin ? 'admin' : isTeacher ? 'dashboard' : 'livetime');
 
-  // RSO membership check
+  // RSO membership check with real-time polling
   useEffect(() => {
-    if (!user?.id) return;
+    const uid = user?.id || user?.user_id;
+    if (!uid) return;
     if (isAdmin) {
       setShowRsoNav(true);
       return;
     }
-    rsoService.getMyMembership(user.id)
-      .then((res) => setShowRsoNav(res.hasMembership === true))
-      .catch(() => setShowRsoNav(false));
-  }, [user?.id, isAdmin]);
+    const checkMembership = () => {
+      rsoService.getMyMembership(uid)
+        .then((res) => setShowRsoNav(res.hasMembership === true))
+        .catch(() => setShowRsoNav(false));
+    };
+    checkMembership();
+    const interval = setInterval(checkMembership, 15000); // 15s real-time sync
+    return () => clearInterval(interval);
+  }, [user?.id, user?.user_id, isAdmin]);
 
   // If RSO tab was active but membership was lost, redirect
   useEffect(() => {
@@ -107,11 +115,28 @@ export function MobileLayout() {
   }, [showRsoNav]);
 
   // Build nav arrays dynamically
+  // Teacher: inject RSO between Courses and Settings when member
+  const buildTeacherNav = () => {
+    if (!showRsoNav) return BASE_TEACHER_NAV;
+    const nav = [...BASE_TEACHER_NAV];
+    const settingsIdx = nav.findIndex(n => n.id === 'settings');
+    nav.splice(settingsIdx, 0, RSO_NAV_ITEM);
+    return nav;
+  };
+  // Student: RSO goes between Account and Settings when member
+  const buildStudentNav = () => {
+    if (!showRsoNav) return BASE_STUDENT_NAV;
+    const nav = [...BASE_STUDENT_NAV];
+    const settingsIdx = nav.findIndex(n => n.id === 'settings');
+    nav.splice(settingsIdx, 0, RSO_NAV_ITEM);
+    return nav;
+  };
+
   const navItems = isAdmin
     ? ADMIN_NAV
     : isTeacher
-    ? (showRsoNav ? [...BASE_TEACHER_NAV, RSO_NAV_ITEM] : BASE_TEACHER_NAV)
-    : (showRsoNav ? [...BASE_STUDENT_NAV, RSO_NAV_ITEM] : BASE_STUDENT_NAV);
+    ? buildTeacherNav()
+    : buildStudentNav();
 
   const ActiveComponent = 
     (activeTab === 'schedule' && !isTeacher && !isAdmin) ? StudentSchedule :

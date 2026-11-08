@@ -108,6 +108,15 @@ const rsoService = {
   },
 
   /**
+   * Toggle event archive status (Active <-> Archived)
+   * @param {string} eventId - UUID of the event
+   */
+  toggleArchiveEvent: async (eventId) => {
+    const response = await api.patch(`/rso/events/${eventId}/archive`);
+    return response.data;
+  },
+
+  /**
    * Log an NFC tap at an RSO event terminal
    * @param {string} eventId - UUID of the event
    * @param {string} cardUid - Raw NFC card UID
@@ -116,6 +125,40 @@ const rsoService = {
     const response = await api.post(`/rso/events/${eventId}/scan`, {
       card_uid: cardUid
     });
+    return response.data;
+  },
+
+  /**
+   * Retrieve list of faculty eligible for RSO advisory
+   */
+  getFacultyList: async () => {
+    const response = await api.get('/rso/faculty-list');
+    return response.data;
+  },
+
+  /**
+   * Faculty Adviser Digitally Signs and Seals an RSO Event
+   * @param {string} eventId - UUID of event
+   * @param {Object} payload - { card_uid?, user_id? }
+   */
+  signAndSealEvent: async (eventId, payload = {}) => {
+    const response = await api.post(`/rso/events/${eventId}/sign-seal`, payload);
+    return response.data;
+  },
+
+  /**
+   * Get detailed event turnout roster with program, section, and timestamps
+   */
+  getEventTurnout: async (eventId) => {
+    const response = await api.get(`/rso/events/${eventId}/turnout`);
+    return response.data;
+  },
+
+  /**
+   * Option A: Get full expected roster with attendance status (COMPLETED, INCOMPLETE, ABSENT)
+   */
+  getEventRoster: async (eventId) => {
+    const response = await api.get(`/rso/events/${eventId}/roster`);
     return response.data;
   },
 

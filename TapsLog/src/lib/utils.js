@@ -63,20 +63,38 @@ export function statusToIntent(status) {
  */
 export function playBeep(type = 'success') {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    // 1. Physical Haptic Vibration for mobile devices (Web Vibration API)
+    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+      if (type === 'success') {
+        navigator.vibrate([80, 40, 80]); // Dual crisp tap buzz
+      } else if (type === 'warning') {
+        navigator.vibrate([150, 60, 150]);
+      } else {
+        navigator.vibrate([300]); // Long error buzz
+      }
+    }
 
-    const freqMap = { success: 880, warning: 440, error: 220 };
-    osc.frequency.value = freqMap[type] ?? 880;
-    osc.type = 'sine';
-    gain.gain.setValueAtTime(0.3, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.4);
+    // 2. Synthesized Web Audio Chime
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (AudioContextClass) {
+      const ctx = new AudioContextClass();
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      const freqMap = { success: 880, warning: 440, error: 220 };
+      osc.frequency.value = freqMap[type] ?? 880;
+      osc.type = 'sine';
+      gain.gain.setValueAtTime(0.35, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.4);
+    }
   } catch {
-    // Audio not supported — fail silently
+    // Audio/Vibration not supported — fail silently
   }
 }

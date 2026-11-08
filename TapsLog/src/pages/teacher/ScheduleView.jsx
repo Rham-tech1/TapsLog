@@ -82,7 +82,7 @@ export function ScheduleView() {
     try {
       const res = await courseService.getTeacherCourses(teacherId);
       if (res.success && res.courses) {
-        setCourses(res.courses);
+        setCourses(res.courses.filter(c => !c.is_archived));
       }
     } catch (err) {
       console.error('[ScheduleView] Failed to load courses:', err);
@@ -129,7 +129,8 @@ export function ScheduleView() {
         setTogglingId(course.id);
         const res = await attendanceService.startSession({
           course_id: course.id,
-          teacher_id: teacherId
+          teacher_id: teacherId,
+          force_override: true
         });
         setActiveSession({
           id: course.id,

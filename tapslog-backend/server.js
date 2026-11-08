@@ -38,6 +38,7 @@ app.get('/health', (req, res) => {
 // Mount Routes
 app.use('/api', authRoutes);
 app.use('/api/courses', courseRoutes);
+app.use('/api/teacher', courseRoutes);
 app.use('/api/attendance', attendanceRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/rso', rsoRoutes);

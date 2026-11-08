@@ -11,14 +11,18 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertTriangle,
-  UserCheck
+  UserCheck,
+  X,
+  Loader2
 } from 'lucide-react';
 import adminService from '../../api/adminService';
 import reportService from '../../api/reportService';
+import { useAppStore } from '../../store/useAppStore';
 
 const ROLES = ['STUDENT', 'TEACHER', 'ADMIN'];
 
 export function AdminDashboard() {
+  const addToast = useAppStore((s) => s.addToast);
   const [telemetry, setTelemetry] = useState(null);
   const [users, setUsers] = useState([]);
   const [loadingTelemetry, setLoadingTelemetry] = useState(true);
@@ -30,6 +34,9 @@ export function AdminDashboard() {
   const [exportingExcel, setExportingExcel] = useState(false);
   const [unbindingUserId, setUnbindingUserId] = useState(null);
   const [roleUpdatingUserId, setRoleUpdatingUserId] = useState(null);
+
+  // In-app modal confirmation for card unbind
+  const [cardToUnbind, setCardToUnbind] = useState(null);
 
   useEffect(() => {
     loadTelemetry();
@@ -45,20 +52,24 @@ export function AdminDashboard() {
       }
     } catch (err) {
       console.error('Failed to load telemetry:', err);
+      if (addToast) addToast({ message: `Telemetry error: ${err?.response?.data?.message || err.message}`, type: 'error' });
     } finally {
       setLoadingTelemetry(false);
     }
   };
 
-  const loadUsers = async (query = searchQuery, role = selectedRoleFilter) => {
+  const loadUsers = async (search = searchQuery, role = selectedRoleFilter) => {
     setLoadingUsers(true);
     try {
-      const res = await adminService.getUsers(query, role);
+      const res = await adminService.getUsers({ search, role });
       if (res.success && res.users) {
         setUsers(res.users);
+      } else {
+        if (addToast) addToast({ message: 'No users returned from server.', type: 'warning' });
       }
     } catch (err) {
       console.error('Failed to load users:', err);
+      if (addToast) addToast({ message: `User load error: ${err?.response?.data?.message || err.message}`, type: 'error' });
     } finally {
       setLoadingUsers(false);
     }
@@ -74,20 +85,19 @@ export function AdminDashboard() {
     loadUsers(searchQuery, role);
   };
 
-  const handleUnbindCard = async (userId, userEmail) => {
-    if (!window.confirm(`Are you sure you want to unbind the NFC card from ${userEmail}? The card will be permanently deactivated for this user.`)) {
-      return;
-    }
-
+  const handleConfirmUnbind = async () => {
+    if (!cardToUnbind) return;
+    const { userId, userEmail } = cardToUnbind;
     setUnbindingUserId(userId);
     try {
       const res = await adminService.unbindCard(userId);
       if (res.success) {
-        alert(res.message);
+        if (addToast) addToast({ message: `NFC Card unbound from ${userEmail}.`, type: 'success' });
+        setCardToUnbind(null);
         await Promise.all([loadTelemetry(), loadUsers()]);
       }
     } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to unbind NFC card.');
+      if (addToast) addToast({ message: err?.response?.data?.message || 'Failed to unbind NFC card.', type: 'error' });
     } finally {
       setUnbindingUserId(null);
     }
@@ -98,10 +108,11 @@ export function AdminDashboard() {
     try {
       const res = await adminService.updateUserRole(targetUserId, newRole);
       if (res.success) {
+        if (addToast) addToast({ message: `Role updated to ${newRole}.`, type: 'success' });
         await Promise.all([loadTelemetry(), loadUsers()]);
       }
     } catch (err) {
-      alert(err?.response?.data?.message || 'Failed to update user role.');
+      if (addToast) addToast({ message: err?.response?.data?.message || 'Failed to update user role.', type: 'error' });
     } finally {
       setRoleUpdatingUserId(null);
     }
@@ -111,8 +122,9 @@ export function AdminDashboard() {
     setExportingExcel(true);
     try {
       await reportService.downloadMasterExcel();
+      if (addToast) addToast({ message: 'Master Excel report downloaded!', type: 'success' });
     } catch (err) {
-      alert('Failed to export master university report.');
+      if (addToast) addToast({ message: 'Failed to export master university report.', type: 'error' });
     } finally {
       setExportingExcel(false);
     }
@@ -141,115 +153,118 @@ export function AdminDashboard() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => {
-              loadTelemetry();
-              loadUsers();
-            }}
-            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition-colors"
-            title="Refresh Registry"
+            onClick={() => { loadTelemetry(); loadUsers(); }}
+            className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition"
+            title="Refresh Directory"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
           <button
             onClick={handleExportMasterExcel}
             disabled={exportingExcel}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition-all disabled:opacity-50"
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition disabled:opacity-50"
           >
-            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            <Download className="w-4 h-4 text-emerald-400" />
             <span>{exportingExcel ? 'Exporting...' : 'Master Excel Export'}</span>
           </button>
         </div>
       </div>
 
-      {/* Telemetry Stat Cards */}
+      {/* Telemetry Metric Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Total Accounts</span>
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider">Total Accounts</span>
             <Users className="w-4 h-4 text-blue-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
-            {loadingTelemetry ? '...' : telemetry?.totalUsers || 0}
+          <div className="text-2xl font-bold text-slate-900">
+            {loadingTelemetry ? '—' : telemetry?.total_users || 0}
           </div>
-          <p className="text-[10px] text-slate-400 mt-0.5">Faculty, Students & Admins</p>
+          <p className="text-[11px] text-slate-400 mt-1">Faculty, Students & Admins</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Active NFC Cards</span>
-            <CreditCard className="w-4 h-4 text-indigo-600" />
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider">Active NFC Cards</span>
+            <CreditCard className="w-4 h-4 text-emerald-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
-            {loadingTelemetry ? '...' : telemetry?.activeNfcCards || 0}
+          <div className="text-2xl font-bold text-slate-900">
+            {loadingTelemetry ? '—' : telemetry?.active_nfc_cards || 0}
           </div>
-          <p className="text-[10px] text-emerald-600 mt-0.5 font-semibold">1-Card = 1-Account Locked</p>
+          <p className="text-[11px] text-slate-400 mt-1">1-Card = 1-Account Locked</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Daily NFC Taps</span>
-            <Activity className="w-4 h-4 text-emerald-600" />
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider">Daily NFC Taps</span>
+            <Activity className="w-4 h-4 text-indigo-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2">
-            {loadingTelemetry ? '...' : telemetry?.dailyTaps || 0}
+          <div className="text-2xl font-bold text-slate-900">
+            {loadingTelemetry ? '—' : telemetry?.daily_taps || 0}
           </div>
-          <p className="text-[10px] text-slate-400 mt-0.5">Academic + RSO events today</p>
+          <p className="text-[11px] text-slate-400 mt-1">Academic + RSO events today</p>
         </div>
 
         <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-            <span>Backend Uptime</span>
+          <div className="flex items-center justify-between text-slate-500 mb-2">
+            <span className="text-xs font-semibold uppercase tracking-wider">Backend Uptime</span>
             <Clock className="w-4 h-4 text-amber-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-2 font-mono">
-            {loadingTelemetry ? '...' : formatUptime(telemetry?.systemUptimeSeconds)}
+          <div className="text-2xl font-bold text-slate-900">
+            {loadingTelemetry ? '—' : formatUptime(telemetry?.server_uptime_seconds)}
           </div>
-          <p className="text-[10px] text-slate-400 mt-0.5">Node.js Express Process</p>
+          <p className="text-[11px] text-slate-400 mt-1">Node.js Express Process</p>
         </div>
       </div>
 
-      {/* User Management Section */}
-      <div className="rounded-2xl bg-white border border-slate-200 shadow-xs overflow-hidden">
-        {/* Controls Bar */}
-        <div className="p-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {['', 'STUDENT', 'TEACHER', 'ADMIN'].map((r) => (
+      {/* Directory & Card Security Management */}
+      <div className="bg-white border border-slate-200 rounded-2xl shadow-xs overflow-hidden">
+        {/* Table Filter & Search Controls */}
+        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto">
+            <button
+              onClick={() => handleRoleFilterSelect('')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                selectedRoleFilter === '' ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              All Roles
+            </button>
+            {ROLES.map((r) => (
               <button
-                key={r || 'ALL'}
+                key={r}
                 onClick={() => handleRoleFilterSelect(r)}
-                className={`text-xs px-3 py-1.5 rounded-xl font-semibold transition-all ${
-                  selectedRoleFilter === r
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-600'
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all ${
+                  selectedRoleFilter === r ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {r || 'All Roles'}
+                {r}
               </button>
             ))}
           </div>
 
-          <form onSubmit={handleSearchSubmit} className="relative w-full md:w-72">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
+          <form onSubmit={handleSearchSubmit} className="relative w-full sm:w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search email, name, student ID..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-500 outline-none"
+              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 border border-slate-200 focus:bg-white focus:border-blue-500 outline-none transition"
             />
           </form>
         </div>
 
-        {/* Users Table */}
+        {/* Directory Table */}
         <div className="overflow-x-auto">
           {loadingUsers ? (
             <div className="p-12 text-center text-xs text-slate-400">Loading university user directory...</div>
           ) : users.length === 0 ? (
-            <div className="p-12 text-center text-xs text-slate-500">No matching user accounts found.</div>
+            <div className="p-12 text-center text-xs text-slate-400">No users found matching your criteria.</div>
           ) : (
-            <table className="w-full text-left text-xs text-slate-700">
-              <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-100">
-                <tr>
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-semibold">
                   <th className="py-3 px-4">User</th>
                   <th className="py-3 px-4">Role</th>
                   <th className="py-3 px-4">Profile Details</th>
@@ -259,10 +274,10 @@ export function AdminDashboard() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50/70 transition-colors">
+                  <tr key={u.id} className="hover:bg-slate-50/50 transition">
                     <td className="py-3 px-4">
-                      <div className="font-bold text-slate-900">{u.name}</div>
-                      <div className="text-[11px] text-slate-400 font-mono">{u.email}</div>
+                      <p className="font-bold text-slate-900">{u.name || 'Unnamed'}</p>
+                      <p className="text-[11px] text-slate-400 font-mono">{u.email}</p>
                     </td>
 
                     <td className="py-3 px-4">
@@ -274,37 +289,31 @@ export function AdminDashboard() {
                           u.role === 'ADMIN'
                             ? 'bg-red-50 text-red-700 border-red-200'
                             : u.role === 'TEACHER'
-                            ? 'bg-blue-50 text-blue-700 border-blue-200'
+                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
                             : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         }`}
                       >
-                        {ROLES.map((role) => (
-                          <option key={role} value={role}>
-                            {role}
+                        {ROLES.map((r) => (
+                          <option key={r} value={r}>
+                            {r}
                           </option>
                         ))}
                       </select>
                     </td>
 
-                    <td className="py-3 px-4 text-slate-600">
-                      {u.details ? (
-                        u.role === 'TEACHER' ? (
-                          <div>
-                            <div>{u.details.department || 'Faculty'}</div>
-                            <div className="text-[10px] text-slate-400 font-mono">{u.details.employee_id}</div>
-                          </div>
-                        ) : u.role === 'STUDENT' ? (
-                          <div>
-                            <div>{u.details.program || 'Student'}</div>
-                            <div className="text-[10px] text-slate-400 font-mono">
-                              ID: {u.details.student_number || 'N/A'} {u.details.year_level ? `• Yr ${u.details.year_level}` : ''}
-                            </div>
-                          </div>
-                        ) : (
-                          'System Administrator'
-                        )
+                    <td className="py-3 px-4 text-[11px] text-slate-600">
+                      {u.student ? (
+                        <>
+                          <p>{u.student.program || 'Student'}</p>
+                          <p className="text-slate-400 font-mono">ID: {u.student.student_id} • {u.student.year_level || '1st Year'}</p>
+                        </>
+                      ) : u.teacher ? (
+                        <>
+                          <p>{u.teacher.department || 'Faculty'}</p>
+                          <p className="text-slate-400 font-mono">{u.teacher.employee_id || 'FAC-MEMBER'}</p>
+                        </>
                       ) : (
-                        '—'
+                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
@@ -322,7 +331,7 @@ export function AdminDashboard() {
                     <td className="py-3 px-4 text-right">
                       {u.nfcCard ? (
                         <button
-                          onClick={() => handleUnbindCard(u.id, u.email)}
+                          onClick={() => setCardToUnbind({ userId: u.id, userEmail: u.email })}
                           disabled={unbindingUserId === u.id}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-semibold text-[11px] border border-red-200 transition-all disabled:opacity-50"
                           title="1-Click Card Unbind"
@@ -341,6 +350,51 @@ export function AdminDashboard() {
           )}
         </div>
       </div>
+
+      {/* IN-APP CONFIRMATION MODAL FOR NFC UNBIND */}
+      {cardToUnbind && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-fade-in">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl border border-slate-100 space-y-4">
+            <div className="flex items-center gap-2.5 text-red-600">
+              <div className="w-9 h-9 rounded-xl bg-red-50 flex items-center justify-center">
+                <ShieldAlert className="w-5 h-5 text-red-600" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Unbind NFC Card</h3>
+                <p className="text-[10px] text-slate-400 font-medium">Hardware Identity Detachment</p>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Are you sure you want to unbind the NFC card from <strong>{cardToUnbind.userEmail}</strong>? The card will be permanently detached and deactivated for this user.
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setCardToUnbind(null)}
+                className="btn-ghost text-xs px-3.5 py-2"
+                disabled={unbindingUserId === cardToUnbind.userId}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmUnbind}
+                disabled={unbindingUserId === cardToUnbind.userId}
+                className="btn-danger text-xs px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold flex items-center gap-1.5"
+              >
+                {unbindingUserId === cardToUnbind.userId ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                Confirm Unbind
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

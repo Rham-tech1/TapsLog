@@ -310,7 +310,7 @@ router.post('/join', async (req, res) => {
 
   try {
     const courseRes = await db.query(
-      `SELECT id, course_name, course_code FROM courses WHERE join_code = $1`,
+      `SELECT id, course_name, course_code, is_join_locked FROM courses WHERE join_code = $1`,
       [cleanCode]
     );
 
@@ -319,6 +319,9 @@ router.post('/join', async (req, res) => {
     }
 
     const course = courseRes.rows[0];
+    if (course.is_join_locked) {
+      return res.status(403).json({ success: false, message: 'This course is currently locked by the instructor against new student enrollments.' });
+    }
 
     // Resolve student record (dual: students.id or users.id)
     let studentCheck = await db.query('SELECT id FROM students WHERE id = $1', [student_id]);
@@ -419,7 +422,13 @@ router.get('/student/:student_id', async (req, res) => {
     const resolvedStudentId = studentCheck.rows[0].id;
 
     const coursesRes = await db.query(
-      `SELECT c.*, t.full_name AS teacher_name, ce.enrolled_at
+      `SELECT c.*, t.full_name AS teacher_name, ce.enrolled_at,
+              COALESCE((
+                SELECT COUNT(*)::int
+                FROM attendance_logs al
+                JOIN attendance_sessions sess ON al.session_id = sess.id
+                WHERE al.student_id = ce.student_id AND al.status = 'ABSENT' AND sess.course_id = c.id
+              ), 0) AS absence_count
        FROM courses c
        JOIN course_enrollments ce ON c.id = ce.course_id
        LEFT JOIN course_teachers ct ON c.id = ct.course_id AND ct.role = 'PRIMARY'
@@ -465,6 +474,240 @@ router.get('/:course_id/roster', async (req, res) => {
   } catch (error) {
     console.error('[Get Roster Error]:', error);
     return res.status(500).json({ success: false, message: 'Failed to retrieve roster.' });
+  }
+});
+
+
+/**
+ * PATCH /api/courses/:id/regenerate-code
+ * Regenerates course join code (TAPS-XXXXXX)
+ */
+router.patch('/:id/regenerate-code', async (req, res) => {
+  const { id } = req.params;
+  try {
+    let joinCode = generateJoinCode();
+    let isUnique = false;
+    let attempts = 0;
+    while (!isUnique && attempts < 5) {
+      const check = await db.query('SELECT id FROM courses WHERE join_code = $1', [joinCode]);
+      if (check.rowCount === 0) isUnique = true;
+      else { joinCode = generateJoinCode(); attempts++; }
+    }
+
+    const updateRes = await db.query(
+      'UPDATE courses SET join_code = $1 WHERE id = $2 RETURNING id, course_code, join_code',
+      [joinCode, id]
+    );
+
+    if (updateRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Course not found.' });
+    }
+
+    return res.json({ success: true, message: 'Join code regenerated.', join_code: joinCode });
+  } catch (err) {
+    console.error('[Regenerate Code Error]:', err);
+    return res.status(500).json({ success: false, message: 'Failed to regenerate join code.' });
+  }
+});
+
+/**
+ * PATCH /api/courses/:id/toggle-lock
+ * Toggles whether student joins are locked
+ */
+router.patch('/:id/toggle-lock', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const updateRes = await db.query(
+      'UPDATE courses SET is_join_locked = NOT COALESCE(is_join_locked, false) WHERE id = $1 RETURNING id, is_join_locked',
+      [id]
+    );
+
+    if (updateRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Course not found.' });
+    }
+
+    const locked = updateRes.rows[0].is_join_locked;
+    return res.json({ 
+      success: true, 
+      is_join_locked: locked, 
+      message: locked ? 'Course enrollment locked.' : 'Course enrollment unlocked.' 
+    });
+  } catch (err) {
+    console.error('[Toggle Lock Error]:', err);
+    return res.status(500).json({ success: false, message: 'Failed to toggle course lock.' });
+  }
+});
+
+/**
+ * PATCH /api/courses/:id/archive
+ * Toggles course archive status
+ */
+router.patch('/:id/archive', async (req, res) => {
+  const { id } = req.params;
+  try {
+    const updateRes = await db.query(
+      'UPDATE courses SET is_archived = NOT COALESCE(is_archived, false) WHERE id = $1 RETURNING id, is_archived',
+      [id]
+    );
+
+    if (updateRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Course not found.' });
+    }
+
+    const archived = updateRes.rows[0].is_archived;
+    return res.json({ 
+      success: true, 
+      is_archived: archived, 
+      message: archived ? 'Course archived.' : 'Course restored to active.' 
+    });
+  } catch (err) {
+    console.error('[Archive Course Error]:', err);
+    return res.status(500).json({ success: false, message: 'Failed to toggle archive status.' });
+  }
+});
+
+/**
+ * DELETE /api/courses/:course_id/roster/:student_id
+ * Removes a student from course roster
+ */
+router.delete('/:course_id/roster/:student_id', async (req, res) => {
+  const { course_id, student_id } = req.params;
+  try {
+    // Dual-resolve student
+    let resolvedId = student_id;
+    const sCheck = await db.query('SELECT id FROM students WHERE id = $1', [student_id]);
+    if (sCheck.rowCount === 0) {
+      const uCheck = await db.query('SELECT id FROM students WHERE user_id = $1', [student_id]);
+      if (uCheck.rowCount > 0) resolvedId = uCheck.rows[0].id;
+    }
+
+    const delRes = await db.query(
+      'DELETE FROM course_enrollments WHERE course_id = $1 AND student_id = $2 RETURNING id',
+      [course_id, resolvedId]
+    );
+
+    if (delRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'Enrollment record not found.' });
+    }
+
+    return res.json({ success: true, message: 'Student removed from course roster.' });
+  } catch (err) {
+    console.error('[Remove Roster Student Error]:', err);
+    return res.status(500).json({ success: false, message: 'Failed to remove student from roster.' });
+  }
+});
+
+
+/**
+ * GET /schedule/:teacher_id
+ * Returns current_class, next_class, and all_schedules formatted for the Weekly Master Timetable.
+ */
+router.get('/schedule/:teacher_id', async (req, res) => {
+  const { teacher_id } = req.params;
+  try {
+    let teacherCheck = await db.query(
+      `SELECT t.id, t.full_name FROM teachers t WHERE t.id = $1 OR t.user_id = $1`,
+      [teacher_id]
+    );
+
+    let resolvedTeacherId = teacherCheck.rowCount > 0 ? teacherCheck.rows[0].id : teacher_id;
+    let teacherName = teacherCheck.rowCount > 0 ? teacherCheck.rows[0].full_name : 'Teacher';
+
+    const coursesRes = await db.query(
+      `SELECT c.id AS session_id, c.id, c.course_code, c.course_name, c.course_name AS subject,
+              c.section, 'TBA' AS room, c.day_of_week, c.time_in AS start_time, c.time_out AS end_time,
+              c.is_join_locked AS is_locked, ct.role AS teacher_role, $2 AS instructor
+       FROM courses c
+       JOIN course_teachers ct ON c.id = ct.course_id
+       WHERE ct.teacher_id = $1 AND (c.is_archived = FALSE OR c.is_archived IS NULL)
+       ORDER BY c.created_at ASC`,
+      [resolvedTeacherId, teacherName]
+    );
+
+    const dayMap = {
+      'mon': 'Monday', 'monday': 'Monday',
+      'tue': 'Tuesday', 'tues': 'Tuesday', 'tuesday': 'Tuesday',
+      'wed': 'Wednesday', 'wednesday': 'Wednesday',
+      'thu': 'Thursday', 'thur': 'Thursday', 'thurs': 'Thursday', 'thursday': 'Thursday',
+      'fri': 'Friday', 'friday': 'Friday',
+      'sat': 'Saturday', 'saturday': 'Saturday'
+    };
+
+    const allSchedules = [];
+    coursesRes.rows.forEach(course => {
+      const rawDays = String(course.day_of_week || 'Monday, Wednesday, Friday').split(/[,/ ]+/);
+      const parsedDays = new Set();
+      rawDays.forEach(d => {
+        const clean = d.trim().toLowerCase();
+        if (dayMap[clean]) parsedDays.add(dayMap[clean]);
+      });
+
+      if (parsedDays.size === 0) parsedDays.add('Monday');
+
+      parsedDays.forEach(day => {
+        allSchedules.push({
+          ...course,
+          day_of_week: day,
+          instructor: teacherName
+        });
+      });
+    });
+
+    const dayWeights = { 'Monday': 1, 'Tuesday': 2, 'Wednesday': 3, 'Thursday': 4, 'Friday': 5, 'Saturday': 6, 'Sunday': 7 };
+    allSchedules.sort((a, b) => {
+      const wA = dayWeights[a.day_of_week] || 99;
+      const wB = dayWeights[b.day_of_week] || 99;
+      if (wA !== wB) return wA - wB;
+      return (a.start_time || '').localeCompare(b.start_time || '');
+    });
+
+    // Determine active class based on Asia/Manila Day of Week & Time
+    const manilaStr = new Date().toLocaleString('en-US', { timeZone: 'Asia/Manila' });
+    const manilaDate = new Date(manilaStr);
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const todayName = dayNames[manilaDate.getDay()];
+    const currentMinutes = manilaDate.getHours() * 60 + manilaDate.getMinutes();
+
+    const toMins = (t) => {
+      if (!t) return null;
+      const parts = String(t).split(':');
+      if (parts.length >= 2) return parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+      return null;
+    };
+
+    let activeNowClass = null;
+    let upcomingClass = null;
+
+    // Check today's classes first
+    const todayClasses = allSchedules.filter(s => (s.day_of_week || '').toLowerCase() === todayName.toLowerCase());
+    
+    for (const c of todayClasses) {
+      const startM = toMins(c.start_time);
+      const endM = toMins(c.end_time);
+      if (startM !== null && endM !== null) {
+        if (currentMinutes >= startM && currentMinutes <= endM) {
+          activeNowClass = c;
+          break;
+        } else if (currentMinutes < startM && !upcomingClass) {
+          upcomingClass = c;
+        }
+      }
+    }
+
+    // If no upcoming class today, find first available class
+    if (!upcomingClass && allSchedules.length > 0) {
+      upcomingClass = allSchedules[0];
+    }
+
+    return res.json({
+      success: true,
+      current_class: activeNowClass, // Only non-null if today & within hours!
+      next_class: upcomingClass,
+      all_schedules: allSchedules
+    });
+  } catch (error) {
+    console.error('[Get Teacher Schedule Error]:', error);
+    return res.status(500).json({ success: false, message: 'Failed to retrieve schedule.' });
   }
 });
 

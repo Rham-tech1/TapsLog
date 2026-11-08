@@ -1,6 +1,10 @@
 /**
  * StudentsView.jsx — Teacher POV: Course Studio, Join Codes, Student Rosters & Course Analytics Archive
- * Phase 3.1 Integrated: Real Supabase API, GSuite Invites, Excel Export, Two-Tier RSO Appointment & Analytics
+ * Upgrades:
+ * - Join Code Controls: Regenerate (TAPS-XXXXXX) & Lock/Unlock against new joins.
+ * - Course Archive: Active vs. Archived course filtering and toggle.
+ * - Student Roster Deletion: Trash button with confirm dialog to unenroll students.
+ * - Excel Export: Formatted report with session metadata, Tapped In, Tapped Out, and final Status.
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -25,7 +29,14 @@ import {
   AlertCircle,
   FileSpreadsheet,
   Filter,
-  Loader2
+  Loader2,
+  RefreshCw,
+  Lock,
+  Unlock,
+  Archive,
+  ArchiveRestore,
+  Trash2,
+  AlertTriangle
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import courseService from '../../api/courseService';
@@ -55,12 +66,19 @@ export function StudentsView() {
   const [courses, setCourses] = useState([]);
   const [loadingCourses, setLoadingCourses] = useState(true);
   const [selectedCourse, setSelectedCourse] = useState(null);
+  const [courseFilterTab, setCourseFilterTab] = useState('active'); // 'active' | 'archived'
+
   const [roster, setRoster] = useState([]);
   const [loadingRoster, setLoadingRoster] = useState(false);
   const [search, setSearch] = useState('');
   const [copiedCode, setCopiedCode] = useState(null);
 
-  // Tabs: 'roster' | 'analytics'
+  // Join code & course management action states
+  const [actionLoading, setActionLoading] = useState(false);
+  const [studentToDelete, setStudentToDelete] = useState(null);
+  const [deletingStudent, setDeletingStudent] = useState(false);
+
+  // Tabs: 'roster' | 'analytics' | 'history'
   const [activeCourseTab, setActiveCourseTab] = useState('roster');
 
   // Historical Session Archive & Analytics State
@@ -101,18 +119,15 @@ export function StudentsView() {
       loadRoster(selectedCourse.id);
       loadSessions(selectedCourse.id);
     }
-  }, [selectedCourse]);
+  }, [selectedCourse?.id]);
 
   const loadCourses = async () => {
     setLoadingCourses(true);
     try {
       const res = await courseService.getTeacherCourses(teacherId);
-      if (res.success && res.courses) {
-        setCourses(res.courses);
-        if (res.courses.length > 0 && !selectedCourse) {
-          setSelectedCourse(res.courses[0]);
-        }
-      }
+      const list = res.courses || (Array.isArray(res) ? res : []);
+      setCourses(list);
+      // Clean landing page: Keep selectedCourse null initially to display all courses
     } catch (err) {
       console.error('Failed to load courses:', err);
     } finally {
@@ -149,10 +164,100 @@ export function StudentsView() {
   };
 
   const handleCopyCode = (code) => {
+    if (!code) return;
     navigator.clipboard.writeText(code);
     setCopiedCode(code);
     if (addToast) addToast({ message: `Copied Join Code: ${code}`, type: 'success' });
     setTimeout(() => setCopiedCode(null), 2000);
+  };
+
+  // Regenerate Join Code (TAPS-XXXXXX)
+  const handleRegenerateCode = async () => {
+    if (!selectedCourse?.id || actionLoading) return;
+    setActionLoading(true);
+    try {
+      const res = await courseService.regenerateJoinCode(selectedCourse.id);
+      const updatedCode = res.join_code;
+      setSelectedCourse((prev) => ({ ...prev, join_code: updatedCode }));
+      setCourses((prev) =>
+        prev.map((c) => (c.id === selectedCourse.id ? { ...c, join_code: updatedCode } : c))
+      );
+      if (addToast) addToast({ message: `New Join Code generated: ${updatedCode}`, type: 'success' });
+    } catch (err) {
+      if (addToast) addToast({ message: err?.response?.data?.error || 'Failed to regenerate join code.', type: 'error' });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Toggle Join Lock
+  const handleToggleLock = async () => {
+    if (!selectedCourse?.id || actionLoading) return;
+    setActionLoading(true);
+    try {
+      const res = await courseService.toggleJoinLock(selectedCourse.id);
+      const locked = res.is_join_locked;
+      setSelectedCourse((prev) => ({ ...prev, is_join_locked: locked }));
+      setCourses((prev) =>
+        prev.map((c) => (c.id === selectedCourse.id ? { ...c, is_join_locked: locked } : c))
+      );
+      if (addToast) {
+        addToast({
+          message: locked ? 'Course is now locked against new joins.' : 'Course joins unlocked.',
+          type: 'info'
+        });
+      }
+    } catch (err) {
+      if (addToast) addToast({ message: err?.response?.data?.error || 'Failed to toggle join lock.', type: 'error' });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Toggle Course Archive
+  const handleToggleArchive = async () => {
+    if (!selectedCourse?.id || actionLoading) return;
+    setActionLoading(true);
+    try {
+      const res = await courseService.toggleArchiveCourse(selectedCourse.id);
+      const archived = res.is_archived;
+      setSelectedCourse((prev) => ({ ...prev, is_archived: archived }));
+      setCourses((prev) =>
+        prev.map((c) => (c.id === selectedCourse.id ? { ...c, is_archived: archived } : c))
+      );
+      if (addToast) {
+        addToast({
+          message: archived ? 'Course archived.' : 'Course restored to active classes.',
+          type: 'info'
+        });
+      }
+    } catch (err) {
+      if (addToast) addToast({ message: err?.response?.data?.error || 'Failed to archive course.', type: 'error' });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  // Delete Student from Course Roster
+  const handleConfirmDeleteStudent = async () => {
+    if (!studentToDelete || !selectedCourse?.id || deletingStudent) return;
+    setDeletingStudent(true);
+    try {
+      await courseService.deleteRosterStudent(selectedCourse.id, studentToDelete.student_id);
+      if (addToast) {
+        addToast({
+          message: `Removed ${studentToDelete.full_name} from ${selectedCourse.course_code}.`,
+          type: 'success'
+        });
+      }
+      setStudentToDelete(null);
+      await loadRoster(selectedCourse.id);
+      await loadCourses();
+    } catch (err) {
+      if (addToast) addToast({ message: err?.response?.data?.error || 'Failed to remove student.', type: 'error' });
+    } finally {
+      setDeletingStudent(false);
+    }
   };
 
   const handleCreateCourse = async (e) => {
@@ -221,7 +326,7 @@ export function StudentsView() {
     try {
       setExportingExcel(true);
       await reportService.downloadCourseExcel(selectedCourse.id, selectedCourse.course_code);
-      if (addToast) addToast({ message: 'Course master report downloaded as Excel!', type: 'success' });
+      if (addToast) addToast({ message: 'Course attendance report downloaded as Excel!', type: 'success' });
     } catch (err) {
       if (addToast) addToast({ message: 'Failed to export course roster Excel file.', type: 'error' });
     } finally {
@@ -236,6 +341,11 @@ export function StudentsView() {
       return { ...prev, selectedDays: updated };
     });
   };
+
+  // Filtered by Active vs Archived
+  const displayCourses = useMemo(() => {
+    return courses.filter((c) => (courseFilterTab === 'archived' ? !!c.is_archived : !c.is_archived));
+  }, [courses, courseFilterTab]);
 
   // Filtered Roster
   const filteredRoster = useMemo(() => {
@@ -298,12 +408,31 @@ export function StudentsView() {
       {/* Main Course Grid / Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Course Selector List */}
-        <div className={`lg:col-span-4 space-y-3 ${selectedCourse ? "hidden lg:block" : "block"}`}>
-          {/* Mobile Back Button */}
+        <div className={`space-y-3 ${selectedCourse ? 'lg:col-span-4 hidden lg:block' : 'lg:col-span-12 block'}`}>
+          {/* Active vs Archived Filter Tabs */}
           <div className="flex items-center justify-between">
-            <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Your Courses</p>
+            <div className="flex p-0.5 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setCourseFilterTab('active')}
+                className={`text-[11px] font-bold px-3 py-1 rounded-lg transition-all ${
+                  courseFilterTab === 'active' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Active
+              </button>
+              <button
+                type="button"
+                onClick={() => setCourseFilterTab('archived')}
+                className={`text-[11px] font-bold px-3 py-1 rounded-lg transition-all ${
+                  courseFilterTab === 'archived' ? 'bg-white text-blue-700 shadow-2xs' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Archived
+              </button>
+            </div>
             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-              {courses.length}
+              {displayCourses.length}
             </span>
           </div>
 
@@ -313,13 +442,13 @@ export function StudentsView() {
                 <div key={i} className="h-20 rounded-2xl bg-slate-100 border border-slate-200" />
               ))}
             </div>
-          ) : courses.length === 0 ? (
+          ) : displayCourses.length === 0 ? (
             <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">
-              No courses created yet. Click "+ Create Course" above.
+              {courseFilterTab === 'archived' ? 'No archived courses.' : 'No active courses. Click "+ Create Course" above.'}
             </div>
           ) : (
             <div className="space-y-2.5">
-              {courses.map((c) => {
+              {displayCourses.map((c) => {
                 const isSelected = selectedCourse?.id === c.id;
                 return (
                   <div
@@ -333,9 +462,16 @@ export function StudentsView() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-100 text-blue-800">
-                          {c.course_code}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-blue-100 text-blue-800">
+                            {c.course_code}
+                          </span>
+                          {c.is_join_locked && (
+                            <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200 flex items-center gap-0.5">
+                              <Lock className="w-2.5 h-2.5" /> Locked
+                            </span>
+                          )}
+                        </div>
                         <h4 className="text-xs font-bold text-slate-900 mt-1 truncate">{c.course_name}</h4>
                         <p className="text-[11px] text-slate-500 mt-0.5">Section: {c.section || 'General'}</p>
                       </div>
@@ -384,17 +520,28 @@ export function StudentsView() {
               >
                 <ArrowLeft className="w-3.5 h-3.5" /> Back to Course Directory
               </button>
+
               {/* Selected Course Action Header Card */}
-              <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-xs font-bold px-2 py-0.5 rounded bg-blue-100 text-blue-800">
                         {selectedCourse.course_code}
                       </span>
                       <span className="text-xs text-slate-500">
                         {selectedCourse.semester} • {selectedCourse.academic_year}
                       </span>
+                      {selectedCourse.is_archived && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                          ARCHIVED
+                        </span>
+                      )}
+                      {selectedCourse.is_join_locked && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 flex items-center gap-1">
+                          <Lock className="w-3 h-3" /> Joins Locked
+                        </span>
+                      )}
                     </div>
                     <h2 className="text-base font-bold text-slate-900 mt-1">{selectedCourse.course_name}</h2>
                     <p className="text-xs text-slate-500">
@@ -404,20 +551,86 @@ export function StudentsView() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  {/* Header Quick Controls */}
+                  <div className="flex items-center gap-1.5 flex-wrap shrink-0">
                     <button
                       onClick={handleExportExcel}
                       disabled={exportingExcel}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold border border-slate-200 transition-all disabled:opacity-50"
+                      title="Download Formatted Excel Roster"
                     >
                       <Download className="w-3.5 h-3.5 text-emerald-600" />
                       {exportingExcel ? 'Exporting...' : 'Export Excel'}
+                    </button>
+
+                    <button
+                      onClick={handleToggleArchive}
+                      disabled={actionLoading}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold border border-slate-200 transition-all"
+                      title={selectedCourse.is_archived ? 'Restore to Active Courses' : 'Archive this course'}
+                    >
+                      {selectedCourse.is_archived ? (
+                        <>
+                          <ArchiveRestore className="w-3.5 h-3.5 text-blue-600" /> Unarchive
+                        </>
+                      ) : (
+                        <>
+                          <Archive className="w-3.5 h-3.5 text-slate-500" /> Archive
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Join Code Interactive Bar */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2">
+                    <KeyRound className="w-4 h-4 text-blue-600" />
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        Enrollment Join Code
+                      </span>
+                      <span className="text-xs font-mono font-extrabold text-blue-700">
+                        {selectedCourse.join_code || 'TAPS-XXXXXX'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyCode(selectedCourse.join_code)}
+                      className="text-xs px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-50 font-semibold text-slate-700 flex items-center gap-1"
+                    >
+                      <Copy className="w-3 h-3" /> Copy
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleToggleLock}
+                      disabled={actionLoading}
+                      className={`text-xs px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1 transition-all ${
+                        selectedCourse.is_join_locked
+                          ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                      title={selectedCourse.is_join_locked ? 'Click to unlock joins' : 'Click to lock against new student joins'}
+                    >
+                      {selectedCourse.is_join_locked ? (
+                        <>
+                          <Lock className="w-3 h-3 text-amber-700" /> Locked
+                        </>
+                      ) : (
+                        <>
+                          <Unlock className="w-3 h-3 text-slate-500" /> Open
+                        </>
+                      )}
                     </button>
                   </div>
                 </div>
 
                 {/* GSuite Student Invite Bar */}
-                <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-100 flex flex-col sm:flex-row items-center gap-2">
+                <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-100 flex flex-col sm:flex-row items-center gap-2">
                   <input
                     type="email"
                     value={inviteEmail}
@@ -445,17 +658,15 @@ export function StudentsView() {
                 )}
               </div>
 
-              {/* Tab Selector: Enrolled Roster vs Reports & Analytics */}
+              {/* Tab Selector */}
               <div className="flex gap-1 p-1 bg-slate-100 rounded-xl">
                 <button
                   onClick={() => setActiveCourseTab('roster')}
                   className={`flex-1 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                    activeCourseTab === 'roster'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-700'
+                    activeCourseTab === 'roster' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-500 hover:text-slate-700'
                   }`}
                 >
-                  <Users className="w-3.5 h-3.5" /> 👥 Enrolled Roster & Co-Teachers ({roster.length})
+                  <Users className="w-3.5 h-3.5" /> Enrolled Roster ({roster.length})
                 </button>
                 <button
                   onClick={() => {
@@ -463,12 +674,10 @@ export function StudentsView() {
                     if (selectedCourse?.id) loadSessions(selectedCourse.id);
                   }}
                   className={`flex-1 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                    activeCourseTab === 'analytics'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-700'
+                    activeCourseTab === 'analytics' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-500 hover:text-slate-700'
                   }`}
                 >
-                  <BarChart2 className="w-3.5 h-3.5" /> 📊 Reports & Analytics
+                  <BarChart2 className="w-3.5 h-3.5" /> Reports & Analytics
                 </button>
                 <button
                   onClick={() => {
@@ -476,19 +685,17 @@ export function StudentsView() {
                     if (selectedCourse?.id) loadSessions(selectedCourse.id);
                   }}
                   className={`flex-1 py-2 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-                    activeCourseTab === 'history'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-700'
+                    activeCourseTab === 'history' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-500 hover:text-slate-700'
                   }`}
                 >
-                  <Calendar className="w-3.5 h-3.5" /> 📜 Session History ({sessions.length})
+                  <Calendar className="w-3.5 h-3.5" /> Session Archive ({sessions.length})
                 </button>
               </div>
 
-              {/* Tab 1: Enrolled Roster & Co-Teachers Content */}
+              {/* Tab 1: Enrolled Roster Content */}
               {activeCourseTab === 'roster' && (
                 <div className="space-y-4">
-                  {/* Co-Teachers & Faculty Leadership Card */}
+                  {/* Instructor Identity Card */}
                   <div className="p-3.5 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-3 shadow-xs">
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-xs shrink-0">
@@ -503,6 +710,7 @@ export function StudentsView() {
                       PRIMARY INSTRUCTOR
                     </span>
                   </div>
+
                   {/* Roster Search Bar */}
                   <div className="p-3.5 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-3 shadow-xs">
                     <div>
@@ -521,7 +729,7 @@ export function StudentsView() {
                     </div>
                   </div>
 
-                  {/* Roster Grid */}
+                  {/* Roster Grid with Delete Action */}
                   {loadingRoster ? (
                     <div className="p-8 text-center text-xs text-slate-400">Loading student roster...</div>
                   ) : filteredRoster.length === 0 ? (
@@ -534,23 +742,43 @@ export function StudentsView() {
                       {filteredRoster.map((student) => (
                         <div
                           key={student.student_id}
-                          onClick={() => setSelectedStudentForModal(student)}
-                          className="p-3.5 rounded-2xl bg-white border border-slate-200 hover:border-blue-300 transition-all cursor-pointer shadow-xs flex items-center justify-between"
+                          className="p-3.5 rounded-2xl bg-white border border-slate-200 hover:border-blue-300 transition-all shadow-xs flex items-center justify-between group"
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            onClick={() => setSelectedStudentForModal(student)}
+                            className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
+                          >
                             <div className="w-9 h-9 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center font-bold text-xs shrink-0">
                               {student.full_name?.[0] || 'S'}
                             </div>
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-slate-900 truncate">{student.full_name}</p>
+                            <div className="min-w-0 pr-1">
+                              <p className="text-xs font-bold text-slate-900 truncate group-hover:text-blue-700 transition-colors">
+                                {student.full_name}
+                              </p>
                               <p className="text-[11px] text-slate-400 font-mono">
                                 {student.student_number || student.student_id}
                               </p>
                             </div>
                           </div>
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 shrink-0">
-                            {student.attended_sessions_count || 0} Taps
-                          </span>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                              {student.attended_sessions_count || 0} Taps
+                            </span>
+
+                            {/* Delete Roster Student Action */}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setStudentToDelete(student);
+                              }}
+                              className="p-1.5 rounded-lg text-slate-300 hover:text-red-600 hover:bg-red-50 transition-colors"
+                              title={`Remove ${student.full_name} from course roster`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -561,7 +789,6 @@ export function StudentsView() {
               {/* Tab 2: Reports & Analytics */}
               {activeCourseTab === 'analytics' && (
                 <div className="space-y-4">
-                  {/* Real-time Summary Counts */}
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs">
                       <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Enrolled</p>
@@ -588,7 +815,6 @@ export function StudentsView() {
                     </div>
                   </div>
 
-                  {/* Real-Time Distribution Breakdown */}
                   <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-3">
                     <h3 className="text-xs font-bold text-slate-900">Aggregate Session Metrics</h3>
                     <div className="grid grid-cols-3 gap-3">
@@ -627,8 +853,6 @@ export function StudentsView() {
               {/* Tab 3: Session History Archive */}
               {activeCourseTab === 'history' && (
                 <div className="space-y-4">
-
-                  {/* Search and Archive Header */}
                   <div className="p-3.5 rounded-2xl bg-white border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
                     <div>
                       <h3 className="text-xs font-bold text-slate-900">Historical Attendance Session Archive</h3>
@@ -647,7 +871,6 @@ export function StudentsView() {
                     </div>
                   </div>
 
-                  {/* Sessions List */}
                   {loadingSessions ? (
                     <div className="p-8 text-center text-xs text-slate-400">Loading historical sessions...</div>
                   ) : filteredSessions.length === 0 ? (
@@ -668,11 +891,13 @@ export function StudentsView() {
                           >
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                                  s.is_active
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-slate-100 text-slate-600 border-slate-200'
-                                }`}>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                    s.is_active
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  }`}
+                                >
                                   {s.is_active ? 'ACTIVE SCANNER' : 'CONCLUDED'}
                                 </span>
                                 <span className="text-xs font-bold text-slate-900">
@@ -686,7 +911,6 @@ export function StudentsView() {
                               )}
                             </div>
 
-                            {/* Session Metrics Pills */}
                             <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
                               <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 {presents} Present
@@ -712,13 +936,49 @@ export function StudentsView() {
                 </div>
               )}
             </>
-          ) : (
-            <div className="p-12 rounded-2xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-400">
-              Select or create a course to inspect roster & analytics.
-            </div>
-          )}
+          ) : null}
         </div>
       </div>
+
+      {/* CONFIRM DELETE ROSTER STUDENT MODAL */}
+      {studentToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-fade-in">
+          <div className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl border border-slate-100 space-y-4">
+            <div className="flex items-center gap-2.5 text-red-600">
+              <div className="w-9 h-9 rounded-xl bg-red-50 flex items-center justify-center">
+                <AlertTriangle className="w-5 h-5 text-red-600" />
+              </div>
+              <h3 className="text-sm font-bold text-slate-900">Remove from Roster</h3>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Are you sure you want to remove <strong>{studentToDelete.full_name}</strong> (
+              <span className="font-mono">{studentToDelete.student_number || studentToDelete.student_id}</span>
+              ) from <strong>{selectedCourse?.course_code}</strong>?
+            </p>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setStudentToDelete(null)}
+                className="btn-ghost text-xs px-3.5 py-2"
+                disabled={deletingStudent}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteStudent}
+                disabled={deletingStudent}
+                className="btn-danger text-xs px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-bold flex items-center gap-1.5"
+              >
+                {deletingStudent ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                Confirm Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* CREATE COURSE MODAL */}
       {showCreateModal && (

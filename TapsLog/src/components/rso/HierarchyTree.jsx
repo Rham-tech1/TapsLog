@@ -221,7 +221,7 @@ function AddPositionModal({ rsoId, tier, execPositions = [], onClose, onRefresh 
  * Main HierarchyTree component.
  * Supports both new two-tier (positions) and legacy (members) modes.
  */
-export function HierarchyTree({ rsoId, members = [], positions = [], onRefresh, canManage = false, usePositions = false }) {
+export function HierarchyTree({ rsoId, members = [], positions = [], advisor = null, onRefresh, canManage = false, usePositions = false }) {
   const [showAddExec, setShowAddExec] = useState(false);
   const [showAddCoord, setShowAddCoord] = useState(false);
 
@@ -366,6 +366,14 @@ export function HierarchyTree({ rsoId, members = [], positions = [], onRefresh, 
   const heads = members.filter(m => m.position === 'Committee Head');
   const generalMembers = members.filter(m => m.position === 'Member' || !m.position);
 
+  // Build a synthetic adviser from the RSO entity if no Adviser membership record exists
+  const displayAdviser = adviser || (advisor?.advisor_name ? {
+    full_name: advisor.advisor_name,
+    email: advisor.advisor_email || '',
+    position: 'Adviser',
+    student_number: null,
+  } : null);
+
   return (
     <div className="space-y-6">
       {/* Faculty Adviser */}
@@ -373,9 +381,24 @@ export function HierarchyTree({ rsoId, members = [], positions = [], onRefresh, 
         <div className="flex items-center gap-2 mb-2 text-xs font-bold text-slate-500 uppercase tracking-wider">
           <GraduationCap className="w-4 h-4 text-indigo-600" /> Faculty Adviser
         </div>
-        {adviser ? (
+        {displayAdviser ? (
           <div className="max-w-md">
-            <LegacyMemberCard member={adviser} rsoId={rsoId} canManage={canManage} onRefresh={onRefresh} />
+            {adviser ? (
+              <LegacyMemberCard member={adviser} rsoId={rsoId} canManage={canManage} onRefresh={onRefresh} />
+            ) : (
+              <div className="p-3.5 rounded-2xl bg-white border border-slate-200 shadow-xs flex items-center gap-2.5 min-w-[240px]">
+                <div className="w-9 h-9 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+                  <GraduationCap className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">{displayAdviser.full_name}</p>
+                  {displayAdviser.email && (
+                    <p className="text-[10px] text-slate-400 font-mono truncate">{displayAdviser.email}</p>
+                  )}
+                  <p className="text-[10px] text-indigo-600 font-semibold mt-0.5">Faculty Adviser</p>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-400 max-w-md">
