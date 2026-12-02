@@ -21,11 +21,11 @@ router.get('/telemetry', async (req, res) => {
     // 3. Daily taps today (academic + RSO)
     const academicTapsRes = await db.query(
       `SELECT COUNT(*)::int AS total FROM attendance_logs 
-       WHERE scanned_at >= CURRENT_DATE`
+       WHERE (scanned_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date`
     );
     const rsoTapsRes = await db.query(
       `SELECT COUNT(*)::int AS total FROM rso_event_attendance 
-       WHERE tapped_at >= CURRENT_DATE`
+       WHERE (tapped_at AT TIME ZONE 'Asia/Manila')::date = (NOW() AT TIME ZONE 'Asia/Manila')::date`
     );
     const dailyTaps = (academicTapsRes.rows[0]?.total || 0) + (rsoTapsRes.rows[0]?.total || 0);
 
@@ -226,6 +226,77 @@ router.patch('/user-role', async (req, res) => {
   } catch (error) {
     console.error('[Admin Update Role Error]:', error);
     return res.status(500).json({ success: false, message: 'Failed to update user role.' });
+  }
+});
+
+/**
+ * GET /api/admin/users/:userId/details
+ * Returns detailed profile + enrolled/teaching courses for a clicked user.
+ */
+router.get('/users/:userId/details', async (req, res) => {
+  const { userId } = req.params;
+
+  try {
+    const userRes = await db.query(
+      `SELECT u.id, u.email, u.role,
+              s.id AS student_uuid, s.student_id AS student_number, s.full_name AS student_name, s.program, s.year_level,
+              t.id AS teacher_uuid, t.employee_id, t.full_name AS teacher_name, t.department
+       FROM users u
+       LEFT JOIN students s ON u.id = s.user_id
+       LEFT JOIN teachers t ON u.id = t.user_id
+       WHERE u.id = $1`,
+      [userId]
+    );
+
+    if (userRes.rowCount === 0) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const row = userRes.rows[0];
+    let courses = [];
+
+    if (row.role === 'STUDENT' && row.student_uuid) {
+      const enrolledRes = await db.query(
+        `SELECT c.id, c.course_code, c.course_name, c.section, c.day_of_week, c.time_in, c.time_out,
+                ce.status AS enrollment_status
+         FROM course_enrollments ce
+         JOIN courses c ON ce.course_id = c.id
+         WHERE ce.student_id = $1 AND ce.status = 'ACTIVE' AND COALESCE(c.is_archived, FALSE) = FALSE
+         ORDER BY c.course_code ASC`,
+        [row.student_uuid]
+      );
+      courses = enrolledRes.rows;
+    } else if (row.role === 'TEACHER' && row.teacher_uuid) {
+      const teachingRes = await db.query(
+        `SELECT c.id, c.course_code, c.course_name, c.section, c.day_of_week, c.time_in, c.time_out,
+                ct.role AS teacher_role
+         FROM course_teachers ct
+         JOIN courses c ON ct.course_id = c.id
+         WHERE ct.teacher_id = $1 AND COALESCE(c.is_archived, FALSE) = FALSE
+         ORDER BY c.course_code ASC`,
+        [row.teacher_uuid]
+      );
+      courses = teachingRes.rows;
+    }
+
+    return res.json({
+      success: true,
+      profile: {
+        id: row.id,
+        email: row.email,
+        role: row.role,
+        name: row.teacher_name || row.student_name || 'System Admin',
+        student_id: row.student_number || null,
+        program: row.program || null,
+        year_level: row.year_level || null,
+        employee_id: row.employee_id || null,
+        department: row.department || null,
+        courses
+      }
+    });
+  } catch (error) {
+    console.error('[Admin Get User Details Error]:', error);
+    return res.status(500).json({ success: false, message: 'Failed to retrieve user details.' });
   }
 });
 

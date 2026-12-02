@@ -3,13 +3,33 @@ const router = express.Router();
 const ExcelJS = require('exceljs');
 const db = require('../config/db');
 
+const PH_TZ = 'Asia/Manila';
+
+const formatManilaDate = (val) => {
+  if (!val) return 'N/A';
+  return new Date(val).toLocaleDateString('en-US', { timeZone: PH_TZ });
+};
+
+const formatManilaTime = (val) => {
+  if (!val) return '—';
+  return new Date(val).toLocaleTimeString('en-US', {
+    timeZone: PH_TZ,
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
+const formatManilaDateTime = (val = new Date()) =>
+  new Date(val).toLocaleString('en-US', { timeZone: PH_TZ });
+
 /**
  * GET /api/reports/course/:course_id/excel
- * Exports complete course attendance roster as .xlsx spreadsheet with session metadata header,
- * columns for Tapped In, Tapped Out, and final Attendance Status.
+ * Exports course attendance roster as .xlsx spreadsheet.
+ * Optional query param ?session_id=<uuid> exports only that specific session.
  */
 router.get('/course/:course_id/excel', async (req, res) => {
   const { course_id } = req.params;
+  const session_id = req.query.session_id ? String(req.query.session_id).trim() : null;
 
   try {
     // 1. Fetch course details
@@ -28,7 +48,14 @@ router.get('/course/:course_id/excel', async (req, res) => {
 
     const course = courseRes.rows[0];
 
-    // 2. Fetch attendance logs for all sessions of this course
+    // 2. Fetch attendance logs (filtered by session_id if provided)
+    const queryParams = [course_id];
+    let sessionFilterSql = '';
+    if (session_id) {
+      queryParams.push(session_id);
+      sessionFilterSql = ` AND sess.id = $${queryParams.length}`;
+    }
+
     const logsRes = await db.query(
       `SELECT al.tapped_in, al.tapped_out, al.scanned_at, al.status,
               s.student_id AS student_number, s.full_name, s.program, s.year_level,
@@ -37,9 +64,9 @@ router.get('/course/:course_id/excel', async (req, res) => {
        JOIN attendance_sessions sess ON al.session_id = sess.id
        JOIN students s ON al.student_id = s.id
        JOIN users u ON s.user_id = u.id
-       WHERE sess.course_id = $1
+       WHERE sess.course_id = $1${sessionFilterSql}
        ORDER BY al.scanned_at DESC`,
-      [course_id]
+      queryParams
     );
 
     // 3. Construct Excel Workbook
@@ -64,7 +91,8 @@ router.get('/course/:course_id/excel', async (req, res) => {
     sheet.getRow(2).height = 20;
 
     sheet.mergeCells('A3:I3');
-    sheet.getCell('A3').value = `Generated: ${new Date().toLocaleString()} | Total Records: ${logsRes.rowCount}`;
+    const scopeLabel = session_id ? 'Single Session Export' : 'All Sessions';
+    sheet.getCell('A3').value = `Generated: ${formatManilaDateTime()} PST | Scope: ${scopeLabel} | Total Records: ${logsRes.rowCount}`;
     sheet.getCell('A3').font = { italic: true, size: 10, color: { argb: 'FF64748B' } };
     sheet.getRow(3).height = 18;
 
@@ -110,9 +138,9 @@ router.get('/course/:course_id/excel', async (req, res) => {
         program: row.program || 'N/A',
         year_level: row.year_level || 'N/A',
         email: row.email,
-        session_date: row.session_date ? new Date(row.session_date).toLocaleDateString() : 'N/A',
-        tapped_in: timeIn ? new Date(timeIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
-        tapped_out: row.tapped_out ? new Date(row.tapped_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
+        session_date: formatManilaDate(row.session_date),
+        tapped_in: formatManilaTime(timeIn),
+        tapped_out: formatManilaTime(row.tapped_out),
         status: row.status
       });
 
@@ -261,8 +289,8 @@ router.get('/rso-event/:event_id/excel', async (req, res) => {
         year_level: r.year_level || 'N/A',
         section: r.section || 'General',
         email: r.email,
-        tapped_in: r.tapped_at ? new Date(r.tapped_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A',
-        tapped_out: r.tapped_out ? new Date(r.tapped_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
+        tapped_in: r.tapped_at ? formatManilaTime(r.tapped_at) : 'N/A',
+        tapped_out: formatManilaTime(r.tapped_out),
         status: r.status || 'ATTENDED'
       });
     });
@@ -332,8 +360,8 @@ router.get('/master/excel', async (req, res) => {
         course_name: r.course_name,
         section: r.section || 'General',
         instructor_name: r.instructor_name || 'N/A',
-        tapped_in: r.tapped_in ? new Date(r.tapped_in).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
-        tapped_out: r.tapped_out ? new Date(r.tapped_out).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
+        tapped_in: formatManilaTime(r.tapped_in),
+        tapped_out: formatManilaTime(r.tapped_out),
         status: r.status
       });
     });

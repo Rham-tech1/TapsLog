@@ -25,9 +25,12 @@ const reportService = {
    * Download Course Attendance Excel (.xlsx)
    * @param {string} courseId - UUID of the course
    * @param {string} courseCode - e.g. 'CS101'
+   * @param {string|null} sessionId - Optional session UUID to export only a single session
    */
-  downloadCourseExcel: async (courseId, courseCode = 'Course') => {
+  downloadCourseExcel: async (courseId, courseCode = 'Course', sessionId = null) => {
+    const params = sessionId ? { session_id: sessionId } : {};
     const response = await api.get(`/reports/course/${courseId}/excel`, {
+      params,
       responseType: 'blob'
     });
     const filename = `TapsLog_Attendance_${courseCode}_${new Date().toISOString().slice(0, 10)}.xlsx`;

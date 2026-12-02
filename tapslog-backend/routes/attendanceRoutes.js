@@ -438,7 +438,7 @@ router.post('/scan', async (req, res) => {
       }
 
       // Scenario: Already completed Time Out
-      if (priorLog.tapped_out || priorLog.status === 'COMPLETED') {
+      if (priorLog.tapped_out) {
         return res.status(409).json({
           success: false,
           action: 'ALREADY_COMPLETED',
@@ -457,19 +457,21 @@ router.post('/scan', async (req, res) => {
       }
 
       // Scenario 4 & 5: Valid Tap Out (elapsed >= 30 mins)
+      // Preserve initial PRESENT / LATE status instead of overwriting with COMPLETED
+      const preservedStatus = priorLog.status === 'LATE' ? 'LATE' : 'PRESENT';
       const updateRes = await db.query(
         `UPDATE attendance_logs 
-         SET tapped_out = NOW(), status = 'COMPLETED'
+         SET tapped_out = NOW(), status = $2
          WHERE id = $1
          RETURNING id, session_id, student_id, status, scanned_at, tapped_in, tapped_out`,
-        [priorLog.id]
+        [priorLog.id, preservedStatus]
       );
 
       return res.status(200).json({
         success: true,
         action: 'TIME_OUT',
-        status: 'COMPLETED',
-        message: `Verified: ${student.full_name} — Time Out recorded.`,
+        status: preservedStatus,
+        message: `Verified: ${student.full_name} — Time Out recorded (${preservedStatus}).`,
         student: {
           id: student.id,
           full_name: student.full_name,

@@ -42,6 +42,15 @@ const adminService = {
   },
 
   /**
+   * Fetch detailed profile + enrolled/teaching courses for a specific user
+   * @param {string} userId - UUID of target user
+   */
+  getUserDetails: async (userId) => {
+    const response = await api.get(`/admin/users/${userId}/details`);
+    return response.data;
+  },
+
+  /**
    * Elevate or change a user's role (STUDENT, TEACHER, ADMIN)
    * @param {string} targetUserId - UUID of target user
    * @param {string} newRole - 'STUDENT' | 'TEACHER' | 'ADMIN'

@@ -38,6 +38,31 @@ export function AdminDashboard() {
   // In-app modal confirmation for card unbind
   const [cardToUnbind, setCardToUnbind] = useState(null);
 
+  // User details modal state
+  const [selectedUserProfile, setSelectedUserProfile] = useState(null);
+  const [loadingUserProfile, setLoadingUserProfile] = useState(false);
+
+  const handleOpenUserModal = async (userRow) => {
+    setSelectedUserProfile({
+      id: userRow.id,
+      name: userRow.name,
+      email: userRow.email,
+      role: userRow.role,
+      courses: [],
+    });
+    setLoadingUserProfile(true);
+    try {
+      const res = await adminService.getUserDetails(userRow.id);
+      if (res.success && res.profile) {
+        setSelectedUserProfile(res.profile);
+      }
+    } catch (err) {
+      if (addToast) addToast({ message: 'Failed to load user details.', type: 'error' });
+    } finally {
+      setLoadingUserProfile(false);
+    }
+  };
+
   useEffect(() => {
     loadTelemetry();
     loadUsers();
@@ -178,7 +203,7 @@ export function AdminDashboard() {
             <Users className="w-4 h-4 text-blue-600" />
           </div>
           <div className="text-2xl font-bold text-slate-900">
-            {loadingTelemetry ? '—' : telemetry?.total_users || 0}
+            {loadingTelemetry ? '—' : (telemetry?.totalUsers ?? telemetry?.total_users ?? 0)}
           </div>
           <p className="text-[11px] text-slate-400 mt-1">Faculty, Students & Admins</p>
         </div>
@@ -189,7 +214,7 @@ export function AdminDashboard() {
             <CreditCard className="w-4 h-4 text-emerald-600" />
           </div>
           <div className="text-2xl font-bold text-slate-900">
-            {loadingTelemetry ? '—' : telemetry?.active_nfc_cards || 0}
+            {loadingTelemetry ? '—' : (telemetry?.activeNfcCards ?? telemetry?.active_nfc_cards ?? 0)}
           </div>
           <p className="text-[11px] text-slate-400 mt-1">1-Card = 1-Account Locked</p>
         </div>
@@ -200,7 +225,7 @@ export function AdminDashboard() {
             <Activity className="w-4 h-4 text-indigo-600" />
           </div>
           <div className="text-2xl font-bold text-slate-900">
-            {loadingTelemetry ? '—' : telemetry?.daily_taps || 0}
+            {loadingTelemetry ? '—' : (telemetry?.dailyTaps ?? telemetry?.daily_taps ?? 0)}
           </div>
           <p className="text-[11px] text-slate-400 mt-1">Academic + RSO events today</p>
         </div>
@@ -211,7 +236,7 @@ export function AdminDashboard() {
             <Clock className="w-4 h-4 text-amber-600" />
           </div>
           <div className="text-2xl font-bold text-slate-900">
-            {loadingTelemetry ? '—' : formatUptime(telemetry?.server_uptime_seconds)}
+            {loadingTelemetry ? '—' : formatUptime(telemetry?.systemUptimeSeconds ?? telemetry?.server_uptime_seconds)}
           </div>
           <p className="text-[11px] text-slate-400 mt-1">Node.js Express Process</p>
         </div>
@@ -267,20 +292,23 @@ export function AdminDashboard() {
                 <tr className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-semibold">
                   <th className="py-3 px-4">User</th>
                   <th className="py-3 px-4">Role</th>
-                  <th className="py-3 px-4">Profile Details</th>
                   <th className="py-3 px-4">NFC Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-slate-50/50 transition">
+                  <tr
+                    key={u.id}
+                    onClick={() => handleOpenUserModal(u)}
+                    className="hover:bg-blue-50/40 cursor-pointer transition"
+                  >
                     <td className="py-3 px-4">
                       <p className="font-bold text-slate-900">{u.name || 'Unnamed'}</p>
                       <p className="text-[11px] text-slate-400 font-mono">{u.email}</p>
                     </td>
 
-                    <td className="py-3 px-4">
+                    <td className="py-3 px-4" onClick={(e) => e.stopPropagation()}>
                       <select
                         value={u.role}
                         disabled={roleUpdatingUserId === u.id}
@@ -301,22 +329,6 @@ export function AdminDashboard() {
                       </select>
                     </td>
 
-                    <td className="py-3 px-4 text-[11px] text-slate-600">
-                      {u.student ? (
-                        <>
-                          <p>{u.student.program || 'Student'}</p>
-                          <p className="text-slate-400 font-mono">ID: {u.student.student_id} • {u.student.year_level || '1st Year'}</p>
-                        </>
-                      ) : u.teacher ? (
-                        <>
-                          <p>{u.teacher.department || 'Faculty'}</p>
-                          <p className="text-slate-400 font-mono">{u.teacher.employee_id || 'FAC-MEMBER'}</p>
-                        </>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
-                    </td>
-
                     <td className="py-3 px-4">
                       {u.nfcCard ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
@@ -328,7 +340,7 @@ export function AdminDashboard() {
                       )}
                     </td>
 
-                    <td className="py-3 px-4 text-right">
+                    <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                       {u.nfcCard ? (
                         <button
                           onClick={() => setCardToUnbind({ userId: u.id, userEmail: u.email })}
@@ -390,6 +402,157 @@ export function AdminDashboard() {
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 Confirm Unbind
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* USER DETAILS MODAL (Click any user row) */}
+      {selectedUserProfile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-fade-in"
+          onClick={() => setSelectedUserProfile(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-3xl p-5 shadow-2xl border border-slate-100 space-y-4 max-h-[85vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 font-bold text-sm ${
+                  selectedUserProfile.role === 'TEACHER'
+                    ? 'bg-indigo-100 text-indigo-700'
+                    : selectedUserProfile.role === 'ADMIN'
+                    ? 'bg-red-100 text-red-700'
+                    : 'bg-emerald-100 text-emerald-700'
+                }`}>
+                  {(selectedUserProfile.name || 'U')[0].toUpperCase()}
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">{selectedUserProfile.name}</h3>
+                  <p className="text-[11px] text-slate-400 font-mono truncate">{selectedUserProfile.email}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedUserProfile(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {loadingUserProfile ? (
+              <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-slate-400">
+                <Loader2 className="w-5 h-5 animate-spin text-blue-600" />
+                <span>Loading profile &amp; courses...</span>
+              </div>
+            ) : (
+              <div className="space-y-4 overflow-y-auto pr-1">
+                {/* Identity Metadata */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Role</p>
+                    <p className="text-xs font-bold text-slate-800 mt-0.5">{selectedUserProfile.role}</p>
+                  </div>
+
+                  {selectedUserProfile.role === 'STUDENT' && (
+                    <>
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Student ID</p>
+                        <p className="text-xs font-bold font-mono text-slate-800 mt-0.5">
+                          {selectedUserProfile.student_id || '—'}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 col-span-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Program &amp; Year Level</p>
+                        <p className="text-xs font-semibold text-slate-800 mt-0.5">
+                          {selectedUserProfile.program || 'N/A'}{selectedUserProfile.year_level ? ` • Year ${selectedUserProfile.year_level}` : ''}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 col-span-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Section(s)</p>
+                        <p className="text-xs font-semibold text-slate-800 mt-0.5">
+                          {selectedUserProfile.courses?.length > 0
+                            ? [...new Set(selectedUserProfile.courses.map((c) => c.section).filter(Boolean))].join(', ') || 'General'
+                            : 'No section assigned'}
+                        </p>
+                      </div>
+                    </>
+                  )}
+
+                  {selectedUserProfile.role === 'TEACHER' && (
+                    <>
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Teacher ID</p>
+                        <p className="text-xs font-bold font-mono text-slate-800 mt-0.5">
+                          {selectedUserProfile.employee_id || '—'}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 col-span-2">
+                        <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Department</p>
+                        <p className="text-xs font-semibold text-slate-800 mt-0.5">
+                          {selectedUserProfile.department || 'Faculty'}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Enrolled / Teaching Courses */}
+                {selectedUserProfile.role !== 'ADMIN' && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      {selectedUserProfile.role === 'TEACHER' ? 'Courses Teaching' : 'Courses Enrolled'} ({selectedUserProfile.courses?.length || 0})
+                    </p>
+                    {selectedUserProfile.courses && selectedUserProfile.courses.length > 0 ? (
+                      <div className="space-y-2">
+                        {selectedUserProfile.courses.map((course) => (
+                          <div
+                            key={course.id}
+                            className="p-3 rounded-2xl bg-white border border-slate-200 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-100 font-mono">
+                                  {course.course_code}
+                                </span>
+                                <span className="text-[11px] font-semibold text-slate-500">
+                                  {course.section || 'General'}
+                                </span>
+                              </div>
+                              <p className="text-xs font-semibold text-slate-800 mt-1 truncate">
+                                {course.course_name}
+                              </p>
+                              {(course.day_of_week || course.time_in) && (
+                                <p className="text-[11px] text-slate-400 mt-0.5">
+                                  {course.day_of_week || ''} {course.time_in && course.time_out ? `• ${course.time_in} – ${course.time_out}` : ''}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-400">
+                        {selectedUserProfile.role === 'TEACHER'
+                          ? 'No active courses assigned yet.'
+                          : 'Not enrolled in any active courses yet.'}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setSelectedUserProfile(null)}
+                className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+              >
+                Close
               </button>
             </div>
           </div>

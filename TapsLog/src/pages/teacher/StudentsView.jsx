@@ -321,12 +321,13 @@ export function StudentsView() {
     }
   };
 
-  const handleExportExcel = async () => {
+  const handleExportExcel = async (sessionId = null) => {
     if (!selectedCourse) return;
+    const validSessionId = typeof sessionId === 'string' ? sessionId : null;
     try {
       setExportingExcel(true);
-      await reportService.downloadCourseExcel(selectedCourse.id, selectedCourse.course_code);
-      if (addToast) addToast({ message: 'Course attendance report downloaded as Excel!', type: 'success' });
+      await reportService.downloadCourseExcel(selectedCourse.id, selectedCourse.course_code, validSessionId);
+      if (addToast) addToast({ message: validSessionId ? 'Session attendance report downloaded as Excel!' : 'Course attendance report downloaded as Excel!', type: 'success' });
     } catch (err) {
       if (addToast) addToast({ message: 'Failed to export course roster Excel file.', type: 'error' });
     } finally {
@@ -922,7 +923,7 @@ export function StudentsView() {
                                 {absents} Absent
                               </span>
                               <button
-                                onClick={handleExportExcel}
+                                onClick={() => handleExportExcel(s.id)}
                                 className="text-[11px] font-semibold text-blue-600 hover:text-blue-800 px-2 py-1 rounded-lg hover:bg-blue-50 transition"
                               >
                                 Export

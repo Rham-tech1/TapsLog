@@ -13,6 +13,10 @@ export const useAppStore = create((set, get) => ({
   setUser: (user) => set({ user, isAuthenticated: !!user }),
   clearUser: () => {
     localStorage.removeItem('tapslog_user');
+    localStorage.removeItem('tapslog_token');
+    localStorage.removeItem('token');
+    localStorage.removeItem('tapslog_active_session');
+    localStorage.removeItem('tapslog_session_status');
     set({
       user: null,
       isAuthenticated: false,
@@ -140,9 +144,13 @@ export const useAppStore = create((set, get) => ({
   toasts: [],
 
   addToast: ({ id, message, type = 'info', duration = 4000 }) => {
-    const toastId = id || `toast-${Date.now()}`;
-    set((state) => ({
-      toasts: [...state.toasts, { id: toastId, message, type, duration }],
+    const state = useAppStore.getState();
+    if (state.toasts.some((t) => t.message === message && t.type === type)) {
+      return;
+    }
+    const toastId = id || `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({
+      toasts: [...s.toasts, { id: toastId, message, type, duration }],
     }));
     setTimeout(() => {
       set((state) => ({

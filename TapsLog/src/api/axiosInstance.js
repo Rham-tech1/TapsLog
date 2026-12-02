@@ -3,6 +3,7 @@
  * Automatically adapts between desktop ('localhost') and mobile Wi-Fi ('192.168.x.x')
  */
 import axios from 'axios';
+import { useAppStore } from '../store/useAppStore';
 
 // Dynamically match host IP (works on both PC 'localhost' and Mobile Wi-Fi '192.168.x.x')
 const getBaseURL = () => {
@@ -17,7 +18,7 @@ const getBaseURL = () => {
 
 const axiosInstance = axios.create({
   baseURL: getBaseURL(),
-  timeout: 10000,
+  timeout: 35000, // 35s to tolerate Render free-tier cold starts
   headers: {
     'Content-Type': 'application/json',
   },
@@ -42,6 +43,27 @@ axiosInstance.interceptors.response.use(
     const status = error.response?.status;
     const message = error.response?.data?.message || error.message;
 
+    // Auto-logout on expired/invalid JWT token so users are never stuck on stale sessions
+    const lowerMsg = String(message || '').toLowerCase();
+    const isTokenExpired =
+      status === 401 ||
+      (status === 403 && (lowerMsg.includes('token') || lowerMsg.includes('expired') || lowerMsg.includes('invalid')));
+
+    if (isTokenExpired) {
+      const store = useAppStore.getState();
+      if (store.isAuthenticated || localStorage.getItem('tapslog_token') || localStorage.getItem('token')) {
+        store.clearUser();
+        store.addToast({
+          id: 'session-expired',
+          message: 'Your session has expired. Please sign in again.',
+          type: 'warning',
+        });
+      }
+      error.errorCode = 'ERROR_401';
+      error.friendlyMessage = 'Your session has expired. Please sign in again.';
+      return Promise.reject(error);
+    }
+
     // Attach a friendly error code for UI consumption
     if (status === 403) {
       error.errorCode = 'ERROR_403';
@@ -49,9 +71,6 @@ axiosInstance.interceptors.response.use(
     } else if (status === 409) {
       error.errorCode = 'ERROR_409';
       error.friendlyMessage = `Duplicate Tap: ${message}`;
-    } else if (status === 401) {
-      error.errorCode = 'ERROR_401';
-      error.friendlyMessage = 'Unauthorized. Please log in again.';
     } else {
       error.errorCode = 'ERROR_UNKNOWN';
       error.friendlyMessage = message || 'An unexpected error occurred.';
